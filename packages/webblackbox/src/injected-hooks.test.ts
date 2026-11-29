@@ -342,31 +342,33 @@ describe("injected-hooks", () => {
     expect(payload.args?.[0]).toEqual({ boom: "[Unreadable]" });
   });
 
-  it("does not duplicate xhr end events when reusing the same xhr instance", async () => {
+  it("keeps each terminal event with its own send when an XHR is reused", async () => {
     vi.spyOn(XMLHttpRequest.prototype, "open").mockImplementation(() => undefined);
     vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(() => undefined);
     vi.spyOn(XMLHttpRequest.prototype, "getResponseHeader").mockImplementation(() => null);
     vi.spyOn(XMLHttpRequest.prototype, "getAllResponseHeaders").mockImplementation(() => "");
-
-    const flag = "__WB_TEST_INJECTED_XHR_REUSE__";
-    installInjectedLiteCaptureHooks({ flag });
+    installInjectedLiteCaptureHooks({ flag: "__WB_TEST_INJECTED_XHR_REUSE__" });
 
     const xhr = new XMLHttpRequest();
-    xhr.open("GET", "https://example.test/first");
-    xhr.send();
-    xhr.dispatchEvent(new Event("loadend"));
-
-    xhr.open("GET", "https://example.test/second");
-    xhr.send();
-    xhr.dispatchEvent(new Event("loadend"));
+    vi.spyOn(xhr, "readyState", "get").mockReturnValue(XMLHttpRequest.DONE);
+    const status = vi.spyOn(xhr, "status", "get");
+    const outcomes = ["load", "error", "load", "timeout", "abort"];
+    for (const [index, outcome] of outcomes.entries()) {
+      xhr.open("GET", "/request/" + index);
+      xhr.send();
+      status.mockReturnValue(outcome === "load" ? 200 : 0);
+      xhr.dispatchEvent(new Event("readystatechange"));
+      xhr.dispatchEvent(new Event(outcome));
+      xhr.dispatchEvent(new Event("loadend"));
+    }
     await delay(10);
-
-    const endEvents = captured.filter(
-      (message) =>
-        message.rawType === "xhr" && (message.payload as { phase?: unknown }).phase === "end"
+    const starts = captured.filter((e) => e.rawType === "xhr" && e.payload.phase === "start");
+    const ends = captured.filter((e) => e.rawType === "xhr" && e.payload.phase === "end");
+    expect(ends.map((e) => e.payload.reqId)).toEqual(starts.map((e) => e.payload.reqId));
+    expect(ends.map((e) => e.payload.failed)).toEqual([false, true, false, true, true]);
+    expect(captured.filter((e) => e.rawType === "fetchError").map((e) => e.payload.reqId)).toEqual(
+      [1, 3, 4].map((i) => starts[i]?.payload.reqId)
     );
-
-    expect(endEvents).toHaveLength(2);
   });
 
   it("preserves xhr open argument shape without forcing null credentials", async () => {

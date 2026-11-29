@@ -651,169 +651,97 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
     const xhrOpen = XMLHttpRequest.prototype.open;
     const xhrSend = XMLHttpRequest.prototype.send;
 
+    type XhrAttempt = { method: string; url?: string; listeners?: AbortController };
+    const xhrAttempts = new WeakMap<XMLHttpRequest, XhrAttempt>();
+
     XMLHttpRequest.prototype.open = function (
       method: string,
       url: string | URL,
       ...rest: [async?: boolean, username?: string | null, password?: string | null]
     ): void {
-      const args = [method, url, ...rest];
-      const [async, username, password] = rest;
-
-      if (!captureActive) {
-        Reflect.apply(xhrOpen, this, args);
-        return;
+      const previous = xhrAttempts.get(this);
+      if (captureActive) {
+        xhrAttempts.set(this, { method, url: sanitizeOptionalUrl(String(url)) });
+      } else {
+        xhrAttempts.delete(this);
       }
-
-      (
-        this as XMLHttpRequest & {
-          __wbReqId?: string;
-          __wbMethod?: string;
-          __wbUrl?: string;
-          __wbStartedMono?: number;
-          __wbFailed?: boolean;
-        }
-      ).__wbReqId = nextRequestId("xhr");
-      (
-        this as XMLHttpRequest & {
-          __wbReqId?: string;
-          __wbMethod?: string;
-          __wbUrl?: string;
-          __wbStartedMono?: number;
-          __wbFailed?: boolean;
-        }
-      ).__wbMethod = method;
-      (
-        this as XMLHttpRequest & {
-          __wbReqId?: string;
-          __wbMethod?: string;
-          __wbUrl?: string;
-          __wbStartedMono?: number;
-          __wbFailed?: boolean;
-        }
-      ).__wbUrl = typeof url === "string" ? url : url.toString();
-      (
-        this as XMLHttpRequest & {
-          __wbReqId?: string;
-          __wbMethod?: string;
-          __wbUrl?: string;
-          __wbStartedMono?: number;
-          __wbFailed?: boolean;
-        }
-      ).__wbFailed = false;
-
-      const openArgs: unknown[] = [method, url];
-
-      if (args.length >= 3) {
-        openArgs.push(async);
+      try {
+        // Native open can synchronously dispatch readystatechange and run the caller's send.
+        Reflect.apply(xhrOpen, this, [method, url, ...rest]);
+      } catch (error) {
+        if (previous) xhrAttempts.set(this, previous);
+        else xhrAttempts.delete(this);
+        throw error;
       }
-
-      if (args.length >= 4) {
-        openArgs.push(username);
-      }
-
-      if (args.length >= 5) {
-        openArgs.push(password);
-      }
-
-      Reflect.apply(xhrOpen, this, openArgs);
+      previous?.listeners?.abort();
     };
 
     XMLHttpRequest.prototype.send = function (
       body?: Document | XMLHttpRequestBodyInit | null
     ): void {
-      if (!captureActive) {
-        return xhrSend.call(this, body as unknown as XMLHttpRequestBodyInit | null | undefined);
-      }
+      const attempt = xhrAttempts.get(this) ?? { method: "GET" };
+      if (!captureActive || attempt.listeners) return Reflect.apply(xhrSend, this, [body]);
 
-      const xhr = this as XMLHttpRequest & {
-        __wbReqId?: string;
-        __wbMethod?: string;
-        __wbUrl?: string;
-        __wbStartedMono?: number;
-        __wbFailed?: boolean;
-      };
-      xhr.__wbStartedMono = monotonicTime();
-      const reqId = xhr.__wbReqId ?? nextRequestId("xhr");
-      xhr.__wbReqId = reqId;
-
-      emit("xhr", {
-        phase: "start",
+      const listeners = new AbortController();
+      attempt.listeners = listeners;
+      xhrAttempts.set(this, attempt);
+      const reqId = nextRequestId("xhr");
+      const startedMono = monotonicTime();
+      const request = {
         reqId,
         requestId: reqId,
-        method: xhr.__wbMethod ?? "GET",
-        url: sanitizeOptionalUrl(xhr.__wbUrl) ?? "unknown",
-        postDataSize: estimateBodyLength(body)
-      });
-
-      const emitXhrFailure = (reason: string) => {
-        if (xhr.__wbFailed) {
-          return;
-        }
-
-        xhr.__wbFailed = true;
-
-        emit("fetchError", {
-          reqId,
-          requestId: reqId,
-          method: xhr.__wbMethod ?? "GET",
-          url: sanitizeOptionalUrl(xhr.__wbUrl) ?? "unknown",
-          duration: monotonicTime() - (xhr.__wbStartedMono ?? monotonicTime()),
-          message: reason,
-          errorText: reason
-        });
+        method: attempt.method,
+        url: attempt.url ?? "unknown"
       };
+      emit("xhr", { ...request, phase: "start", postDataSize: estimateBodyLength(body) });
 
-      this.addEventListener(
-        "error",
-        () => {
-          emitXhrFailure("XHR error");
-        },
-        { once: true }
-      );
-      this.addEventListener(
-        "abort",
-        () => {
-          emitXhrFailure("XHR aborted");
-        },
-        { once: true }
-      );
-      this.addEventListener(
-        "timeout",
-        () => {
-          emitXhrFailure("XHR timeout");
-        },
-        { once: true }
-      );
-
-      this.addEventListener(
-        "loadend",
-        () => {
-          const contentType = normalizeContentType(this.getResponseHeader("content-type"));
-
-          emit("xhr", {
-            phase: "end",
-            reqId,
-            requestId: reqId,
-            method: xhr.__wbMethod ?? "GET",
-            url: sanitizeOptionalUrl(this.responseURL || xhr.__wbUrl) ?? "unknown",
-            status: this.status,
-            statusText: this.statusText,
-            ok: this.status >= 200 && this.status < 400,
-            headers: shouldCaptureNetworkHeaders()
-              ? parseXhrResponseHeaders(this.getAllResponseHeaders())
-              : undefined,
-            mimeType: contentType,
-            encodedDataLength: parseHeaderInt(this.getResponseHeader("content-length")),
-            failed: Boolean(xhr.__wbFailed),
-            duration: monotonicTime() - (xhr.__wbStartedMono ?? monotonicTime())
+      const finish = (event: Event) => {
+        if (this.readyState !== XMLHttpRequest.DONE) return;
+        // A successful response is readable at DONE, even if application code reopens in its handler.
+        if (event.type === "readystatechange" && this.status === 0) return;
+        listeners.abort();
+        const failure =
+          event.type === "error" || event.type === "abort" || event.type === "timeout";
+        if (failure) {
+          const message = event.type === "abort" ? "XHR aborted" : "XHR " + event.type;
+          emit("fetchError", {
+            ...request,
+            duration: monotonicTime() - startedMono,
+            message,
+            errorText: message
           });
-
-          void emitXhrResponseBody(reqId, xhr, contentType);
-        },
-        { once: true }
-      );
-
-      xhrSend.call(this, body as unknown as XMLHttpRequestBodyInit | null | undefined);
+        }
+        const contentType = normalizeContentType(this.getResponseHeader("content-type"));
+        const response = {
+          ...request,
+          url: sanitizeOptionalUrl(this.responseURL) ?? request.url,
+          status: this.status,
+          statusText: this.statusText
+        };
+        emit("xhr", {
+          ...response,
+          phase: "end",
+          ok: this.status >= 200 && this.status < 400,
+          headers: shouldCaptureNetworkHeaders()
+            ? parseXhrResponseHeaders(this.getAllResponseHeaders())
+            : undefined,
+          mimeType: contentType,
+          encodedDataLength: parseHeaderInt(this.getResponseHeader("content-length")),
+          failed: failure,
+          duration: monotonicTime() - startedMono
+        });
+        if (!failure) void emitXhrResponseBody(response, this, contentType);
+      };
+      for (const type of ["readystatechange", "load", "error", "abort", "timeout"]) {
+        this.addEventListener(type, finish, { capture: true, signal: listeners.signal });
+      }
+      try {
+        Reflect.apply(xhrSend, this, [body]);
+      } catch (error) {
+        listeners.abort();
+        delete attempt.listeners;
+        throw error;
+      }
     };
 
     if (
@@ -943,11 +871,15 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
   }
 
   async function emitXhrResponseBody(
-    reqId: string,
-    xhr: XMLHttpRequest & {
-      __wbMethod?: string;
-      __wbUrl?: string;
+    response: {
+      reqId: string;
+      requestId: string;
+      method: string;
+      url: string;
+      status: number;
+      statusText: string;
     },
+    xhr: XMLHttpRequest,
     contentType: string | undefined
   ): Promise<void> {
     if (!isBodyCaptureMimeAllowed(contentType)) {
@@ -981,12 +913,7 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
 
     emit("networkBody", {
       source: "xhr",
-      reqId,
-      requestId: reqId,
-      method: xhr.__wbMethod ?? "GET",
-      url: sanitizeOptionalUrl(xhr.responseURL || xhr.__wbUrl) ?? "unknown",
-      status: xhr.status,
-      statusText: xhr.statusText,
+      ...response,
       mimeType: contentType,
       encoding: "utf8",
       body: clipped.value,
