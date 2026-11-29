@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { readPagesBuildDigests, waitForPagesBuild } from "./lib/verify-pages-build.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDir, "..");
@@ -71,6 +72,7 @@ try {
   await clearDirectoryExceptGit(repoDir);
   await copyDirectory(buildDir, repoDir);
   await writeFile(resolve(repoDir, ".nojekyll"), "", "utf8");
+  const digests = skipVerify ? null : await readPagesBuildDigests(repoDir);
 
   await runCommand("git", ["add", "-A"], repoDir);
 
@@ -78,27 +80,13 @@ try {
     captureStdout: true
   });
 
-  if (status.trim().length === 0) {
-    console.info(
-      JSON.stringify(
-        {
-          ok: true,
-          changed: false,
-          remote: remoteName,
-          branch: branchName,
-          siteUrl
-        },
-        null,
-        2
-      )
-    );
-  } else {
+  if (status.trim().length > 0) {
     await runCommand("git", ["commit", "-m", commitMessage], repoDir);
     await runCommand("git", ["push", "origin", `${branchName}:${branchName}`], repoDir);
   }
 
-  if (!skipVerify) {
-    await waitForSite(siteUrl, 180_000);
+  if (digests) {
+    await waitForPagesBuild(siteUrl, digests);
   }
 
   console.info(
@@ -235,40 +223,6 @@ function normalizeGitHubHttpsRemote(remoteUrl) {
   } catch {
     return null;
   }
-}
-
-async function waitForSite(url, timeoutMs) {
-  const startedAt = Date.now();
-  let lastStatus = "unknown";
-
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      const response = await fetch(url, {
-        redirect: "follow",
-        headers: {
-          "cache-control": "no-cache"
-        }
-      });
-      const body = await response.text();
-      lastStatus = `${response.status}`;
-
-      if (response.ok && body.includes("<title>WebBlackbox Player</title>")) {
-        return;
-      }
-    } catch (error) {
-      lastStatus = error instanceof Error ? error.message : String(error);
-    }
-
-    await sleep(5_000);
-  }
-
-  throw new Error(`Timed out waiting for ${url} to serve the player. Last status: ${lastStatus}`);
-}
-
-function sleep(ms) {
-  return new Promise((resolvePromise) => {
-    setTimeout(resolvePromise, ms);
-  });
 }
 
 function readFlagValue(argv, flagName) {
