@@ -22,6 +22,16 @@ export type PortLike = {
   disconnect?: () => void;
 };
 
+export type DownloadChange = {
+  id: number;
+  state?: { current?: string };
+  error?: { current?: string };
+};
+type ChromeEvent<T> = {
+  addListener(listener: (value: T) => void): void;
+  removeListener(listener: (value: T) => void): void;
+};
+
 export type ChromeApi = {
   alarms?: {
     create(name: string, info: { when: number }): Promise<void>;
@@ -67,6 +77,9 @@ export type ChromeApi = {
     };
   };
   downloads?: {
+    search(query: { id: number }): Promise<Array<{ state: string; error?: string }>>;
+    onChanged: ChromeEvent<DownloadChange>;
+    onErased: ChromeEvent<number>;
     download(options: { url: string; filename: string; saveAs?: boolean }): Promise<number>;
   };
   i18n?: {

@@ -68,6 +68,7 @@ import {
   shouldStopForCaptureScopeOriginChange,
   shouldStopForEnterpriseOriginPolicy as shouldStopForEnterpriseOriginPolicyInput
 } from "./capture-scope.js";
+import { waitForDownload } from "./download.js";
 import { withCdpCommandTimeout, type CdpCommandOutcome } from "./cdp-command.js";
 import {
   buildLiteNetworkFailureRawEvent,
@@ -342,6 +343,7 @@ type LiteBodyCaptureRule = {
 const chromeApi = getChromeApi();
 
 const sessionsByTab = new Map<number, SessionRuntime>();
+const exportingSessions = new Set<string>();
 const sessionsBySid = new Map<string, SessionRuntime>();
 const sessionAnnotations = new Map<string, SessionAnnotation>();
 const connectedPorts = new Set<PortLike>();
@@ -1162,6 +1164,8 @@ async function exportSession(
     };
   }
 
+  if (exportingSessions.has(sid)) return { ok: false, error: "An export is already in progress." };
+  exportingSessions.add(sid);
   const effectivePolicy = resolveSessionExportPolicy(runtime, policy);
 
   try {
@@ -1243,6 +1247,9 @@ async function exportSession(
       ok: false,
       error: message
     };
+  } finally {
+    exportingSessions.delete(sid);
+    if (sessionsBySid.has(sid) && runtime.stoppedAt) scheduleStoppedRuntimeCleanup(runtime);
   }
 }
 
@@ -4315,7 +4322,7 @@ function scheduleStoppedRuntimeCleanup(runtime: SessionRuntime): void {
     clearTimeout(runtime.cleanupTimer);
   }
 
-  if (!runtime.stoppedAt) return;
+  if (!runtime.stoppedAt || exportingSessions.has(runtime.sid)) return;
   const expires =
     runtime.stoppedAt +
     (runtime.config.capturePolicy ?? DEFAULT_CAPTURE_POLICY).retention.localTtlMs;
@@ -4385,6 +4392,7 @@ async function downloadExportedBundle(
   });
 
   exported.downloadId = downloadId;
+  await waitForDownload(chromeApi.downloads, downloadId);
 }
 
 function toSessionListItem(runtime: SessionRuntime): SessionListItem {
