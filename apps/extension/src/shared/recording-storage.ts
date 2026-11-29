@@ -1,4 +1,4 @@
-import { IndexedDbPipelineStorage } from "@webblackbox/pipeline";
+import { IndexedDbPipelineStorage } from "@webblackbox/pipeline/storage";
 
 let storage: Promise<IndexedDbPipelineStorage> | undefined;
 
