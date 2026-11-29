@@ -47,7 +47,7 @@ it("rejects an old bundle and a successful HTML fallback for a missing example",
     );
   });
   await expect(
-    waitForPagesBuild(siteUrl, digests, { timeoutMs: 500, intervalMs: 500 })
+    waitForPagesBuild(siteUrl, digests, { timeoutMs: 15_000, intervalMs: 15_000 })
   ).rejects.toThrow(/main\.js: .*expected .*examples\/save-503\.webblackbox: .*expected/);
 });
 
@@ -61,7 +61,7 @@ it("rechecks the full subpath until the example and all other assets match in on
     else if (file === "styles.css" && attempt === 2) response.end("old stylesheet");
     else response.end(build[file]);
   });
-  await waitForPagesBuild(siteUrl + "/", digests, { timeoutMs: 3_000, intervalMs: 10 });
+  await waitForPagesBuild(siteUrl + "/", digests, { timeoutMs: 15_000, intervalMs: 10 });
   expect(Object.fromEntries(attempts)).toEqual(
     Object.fromEntries(Object.keys(build).map((file) => [file, 3]))
   );

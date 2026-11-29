@@ -39,7 +39,8 @@ export async function waitForPagesBuild(
       result.status === "rejected" ? [`${digests[i].file}: ${result.reason}`] : []
     );
     if (failures.length === 0) return;
-    await sleep(Math.max(0, Math.min(intervalMs, deadline - Date.now())));
+    if (Date.now() + intervalMs >= deadline) break;
+    await sleep(intervalMs);
   }
   throw new Error(`Timed out waiting for the Pages build at ${siteUrl}. ${failures.join(", ")}`);
 }
