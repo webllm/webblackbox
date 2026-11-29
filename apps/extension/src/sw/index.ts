@@ -68,6 +68,7 @@ import {
   shouldStopForCaptureScopeOriginChange,
   shouldStopForEnterpriseOriginPolicy as shouldStopForEnterpriseOriginPolicyInput
 } from "./capture-scope.js";
+import { CdpFrameScope, type FrameTree } from "./cdp-frame-scope.js";
 import { waitForDownload } from "./download.js";
 import { withCdpCommandTimeout, type CdpCommandOutcome } from "./cdp-command.js";
 import {
@@ -558,7 +559,11 @@ async function syncContentPortStateOnConnect(port: PortLike): Promise<void> {
 
   const runtime = sessionsByTab.get(tabId);
 
-  if (!runtime || runtime.stoppedAt) {
+  if (
+    !runtime ||
+    runtime.stoppedAt ||
+    (port.sender?.frameId && !runtime.config.capturePolicy?.scope.includeSubframes)
+  ) {
     return;
   }
 
@@ -578,7 +583,11 @@ function syncContentPortRecordingState(port: PortLike): void {
 
   const runtime = sessionsByTab.get(tabId);
 
-  if (!runtime || runtime.stoppedAt) {
+  if (
+    !runtime ||
+    runtime.stoppedAt ||
+    (port.sender?.frameId && !runtime.config.capturePolicy?.scope.includeSubframes)
+  ) {
     return;
   }
 
@@ -675,6 +684,28 @@ async function handleInboundMessage(
   senderFrameId?: number
 ): Promise<unknown> {
   await ensureRestored();
+  const frameId = senderFrameId ?? port?.sender?.frameId;
+  if (
+    message.kind.startsWith("content.") &&
+    message.kind !== "content.events" &&
+    frameId &&
+    frameId > 0
+  ) {
+    const tab = senderTabId ?? port?.sender?.tab?.id;
+    const runtime =
+      message.kind === "content.stop-drained"
+        ? sessionsBySid.get(message.sid)
+        : typeof tab === "number"
+          ? sessionsByTab.get(tab)
+          : undefined;
+    if (
+      !runtime ||
+      runtime.tabId !== tab ||
+      !runtime.config.capturePolicy?.scope.includeSubframes
+    ) {
+      return { kind: "sw.recording-status", active: false };
+    }
+  }
   if (message.kind === "ui.start") {
     const tabId = await resolveUiActionTabId(message.tabId);
 
@@ -828,7 +859,7 @@ async function handleInboundMessage(
         ingestRawEvent({
           ...rawEvent,
           tabId,
-          frame: rawEvent.frame ?? frame
+          frame: frame ?? rawEvent.frame
         });
 
         if (perfNow() - sliceStartedAt >= CONTENT_EVENT_SLICE_BUDGET_MS) {
@@ -1292,7 +1323,11 @@ function ingestRawEvent(rawEvent: RawRecorderEvent): void {
     return;
   }
 
-  if (shouldSkipFullModeContentRawEvent(runtime, rawEvent)) {
+  if (
+    (!runtime.config.capturePolicy?.scope.includeSubframes &&
+      rawEvent.frame?.startsWith("content-frame-")) ||
+    shouldSkipFullModeContentRawEvent(runtime, rawEvent)
+  ) {
     return;
   }
 
@@ -2257,8 +2292,11 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
   try {
     router = createCdpRouter(createChromeDebuggerTransport());
 
+    const frameScope = runtime.config.capturePolicy?.scope.includeSubframes
+      ? undefined
+      : new CdpFrameScope();
     const unsubscribeEvent = router.onEvent((event) => {
-      if (event.tabId !== runtime.tabId) {
+      if (event.tabId !== runtime.tabId || (frameScope && !frameScope.accepts(event))) {
         return;
       }
       const normalizedPayload = normalizeFullModePayload(event.method, event.params ?? {});
@@ -2313,10 +2351,17 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
     runtime.removeCdpListeners.push(unsubscribeEvent, unsubscribeDetach);
 
     await router.attach(runtime.tabId);
+    if (frameScope) {
+      const { frameTree } = await router.send<{ frameTree: FrameTree }>(
+        { tabId: runtime.tabId },
+        "Page.getFrameTree"
+      );
+      frameScope.initialize(frameTree);
+    }
     runtime.enabledCdpSessions.clear();
     await router.enableBaseline(runtime.tabId);
     runtime.enabledCdpSessions.add("root");
-    await router.enableAutoAttach(runtime.tabId);
+    if (!frameScope) await router.enableAutoAttach(runtime.tabId);
     await router.send({ tabId: runtime.tabId }, "DOMStorage.enable").catch(() => undefined);
     await router.send({ tabId: runtime.tabId }, "Performance.enable").catch(() => undefined);
 
@@ -3059,9 +3104,11 @@ async function captureDomSnapshot(runtime: SessionRuntime, reason: string): Prom
     return;
   }
 
+  const documents = Array.isArray(snapshot.documents) ? snapshot.documents : [];
+  // The CDP string table is shared by every frame in a DOM snapshot.
+  if (!runtime.config.capturePolicy?.scope.includeSubframes && documents.length > 1) return;
   const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
   const hash = await runtime.pipeline.putBlob("application/json", bytes);
-  const documents = Array.isArray(snapshot.documents) ? snapshot.documents : [];
   const firstDocument = documents[0] as Record<string, unknown> | undefined;
   const nodes = firstDocument ? asRecord(firstDocument.nodes) : null;
   const nodeNameArray = Array.isArray(nodes?.nodeName) ? nodes.nodeName : [];
@@ -4003,7 +4050,10 @@ async function ensureContentScriptInjected(tabId: number): Promise<void> {
 
   await chromeApi?.scripting
     ?.executeScript({
-      target: { tabId, allFrames: true },
+      target: {
+        tabId,
+        allFrames: sessionsByTab.get(tabId)?.config.capturePolicy?.scope.includeSubframes === true
+      },
       world: "ISOLATED",
       files: ["content.js"]
     })
@@ -4033,7 +4083,7 @@ function installLiteWebRequestCapture(): void {
     url: string;
     timeStamp?: number;
   }) => {
-    const runtime = resolveLiteRuntimeForWebRequest(details.tabId);
+    const runtime = resolveLiteRuntimeForWebRequest(details.tabId, details.frameId);
 
     if (!runtime) {
       return;
@@ -4073,7 +4123,7 @@ function installLiteWebRequestCapture(): void {
     statusLine?: string;
     timeStamp?: number;
   }) => {
-    const runtime = resolveLiteRuntimeForWebRequest(details.tabId);
+    const runtime = resolveLiteRuntimeForWebRequest(details.tabId, details.frameId);
 
     if (!runtime) {
       return;
@@ -4116,7 +4166,7 @@ function installLiteWebRequestCapture(): void {
     error?: string;
     timeStamp?: number;
   }) => {
-    const runtime = resolveLiteRuntimeForWebRequest(details.tabId);
+    const runtime = resolveLiteRuntimeForWebRequest(details.tabId, details.frameId);
 
     if (!runtime) {
       return;
@@ -4179,14 +4229,22 @@ function hasActiveLiteRuntime(): boolean {
   return false;
 }
 
-function resolveLiteRuntimeForWebRequest(tabId: number): SessionRuntime | undefined {
+function resolveLiteRuntimeForWebRequest(
+  tabId: number,
+  frameId?: number
+): SessionRuntime | undefined {
   if (!Number.isFinite(tabId) || tabId < 0) {
     return undefined;
   }
 
   const runtime = sessionsByTab.get(tabId);
 
-  if (!runtime || runtime.mode !== "lite" || runtime.stopping) {
+  if (
+    !runtime ||
+    runtime.mode !== "lite" ||
+    runtime.stopping ||
+    (frameId && frameId > 0 && !runtime.config.capturePolicy?.scope.includeSubframes)
+  ) {
     return undefined;
   }
 
@@ -5073,14 +5131,18 @@ async function notifyTabStatus(
   }
 
   await chromeApi.tabs
-    .sendMessage(tabId, {
-      kind: "sw.recording-status",
-      active,
-      sid,
-      mode,
-      sampling,
-      capturePolicy
-    })
+    .sendMessage(
+      tabId,
+      {
+        kind: "sw.recording-status",
+        active,
+        sid,
+        mode,
+        sampling,
+        capturePolicy
+      },
+      active && !capturePolicy?.scope.includeSubframes ? { frameId: 0 } : undefined
+    )
     .catch(() => undefined);
 }
 
