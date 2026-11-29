@@ -266,6 +266,7 @@ type PlayerMessages = {
   feedbackPlaywrightScriptExported: string;
   feedbackPlaywrightMocksExported: string;
   feedbackLoadArchiveBeforeSharing: string;
+  feedbackShareEncryptionRequired: string;
   feedbackInvalidShareServerUrl: string;
   feedbackShareUploadProgress: string;
   feedbackShareMissingUrl: string;
@@ -555,6 +556,8 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     feedbackPlaywrightScriptExported: "Playwright script exported.",
     feedbackPlaywrightMocksExported: "Playwright mock script exported.",
     feedbackLoadArchiveBeforeSharing: "Load an archive before sharing.",
+    feedbackShareEncryptionRequired:
+      "Sharing requires an encrypted archive. Export the recording with a passphrase, then open it here.",
     feedbackInvalidShareServerUrl: "Invalid share server URL.",
     feedbackShareUploadProgress:
       "Uploading share archive... {percent}% ({loadedBytes} / {totalBytes})",
@@ -870,6 +873,7 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     feedbackPlaywrightScriptExported: "已导出 Playwright 脚本。",
     feedbackPlaywrightMocksExported: "已导出 Playwright Mock 脚本。",
     feedbackLoadArchiveBeforeSharing: "请先加载归档，再执行分享。",
+    feedbackShareEncryptionRequired: "分享需要加密归档。请使用口令导出录制，再打开归档。",
     feedbackInvalidShareServerUrl: "分享服务 URL 无效。",
     feedbackShareUploadProgress: "正在上传分享归档... {percent}%（{loadedBytes} / {totalBytes}）",
     feedbackShareMissingUrl: "分享服务未返回分享 URL。",

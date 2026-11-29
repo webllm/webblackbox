@@ -1836,6 +1836,11 @@ async function shareLoadedArchive(): Promise<void> {
     return;
   }
 
+  if (!player.archive.manifest.encryption) {
+    setFeedback(i18n.messages.feedbackShareEncryptionRequired);
+    return;
+  }
+
   const shareConfig = await promptShareUploadConfig();
 
   if (!shareConfig) {
