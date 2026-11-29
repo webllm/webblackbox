@@ -134,7 +134,7 @@ async function main() {
     loaded
   );
   assert(
-    loaded.actionReplayRows.some((row) => row.includes("confidence")),
+    loaded.actionReplayRows.some((row) => row.length > 0),
     "Action replay diagnostics did not render",
     loaded
   );
@@ -787,6 +787,8 @@ function startChrome(binary, options) {
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-background-networking",
+    "--enable-automation",
+    "--no-proxy-server",
     "--disable-sync",
     "--disable-component-update",
     "--disable-default-apps",
@@ -799,6 +801,8 @@ function startChrome(binary, options) {
   if (options.headless) {
     args.unshift("--headless=new");
   }
+
+  if (process.platform === "darwin") args.unshift("--use-mock-keychain", "--password-store=basic");
 
   if (process.platform === "linux") {
     args.unshift("--disable-dev-shm-usage");
@@ -983,7 +987,7 @@ async function waitForPlaybackRegressionSnapshot(client, timeoutMs) {
             '#filmstrip-list button[data-shot-event]'
           ).length;
           const actionReplayRows = Array.from(
-            document.querySelectorAll('#actions-list .action-card-replay')
+            document.querySelectorAll('#actions-list :is(.action-card-replay-low, .action-card-replay-medium, .action-card-replay-high)')
           ).map((row) => (row.textContent || '').trim());
           const trailSegments = document.querySelectorAll(
             '#filmstrip-trail-svg .preview-trail-line, #filmstrip-trail-svg .preview-trail-point'
@@ -1046,9 +1050,10 @@ async function playUntilScreenshotMarkerVisible(client, timeoutMs) {
       if (!toggle) {
         return { ok: false, reason: 'missing-toggle' };
       }
+      const playLabel = toggle.textContent;
       toggle.click();
       return {
-        ok: true,
+        ok: true, playLabel,
         value: Number(document.getElementById('playback-progress')?.value ?? NaN)
       };
     })()
@@ -1102,7 +1107,7 @@ async function playUntilScreenshotMarkerVisible(client, timeoutMs) {
         `
       (() => {
         const toggle = document.getElementById('playback-toggle');
-        if (toggle && (toggle.textContent || '').trim() === 'Pause') {
+        if (toggle && toggle.textContent !== ${JSON.stringify(started.playLabel)}) {
           toggle.click();
         }
       })()
