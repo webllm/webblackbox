@@ -226,6 +226,13 @@ export type NetworkWaterfallEntry = {
   eventIds: string[];
 };
 
+/** Classifies recorded HTTP and transport outcomes independently for one request. */
+export function classifyNetworkOutcome(entry: { failed: boolean; status?: number | null }) {
+  const httpError =
+    typeof entry.status === "number" && Number.isFinite(entry.status) && entry.status >= 400;
+  return { httpError, transportFailed: entry.failed, isFailure: httpError || entry.failed };
+}
+
 /** Realtime network stream entry (WebSocket/SSE). */
 export type RealtimeNetworkEntry = {
   eventId: string;
@@ -1574,7 +1581,7 @@ export class WebBlackboxPlayer {
     const errors = scoped.filter(isErrorEvent).slice(0, maxItems);
     const markers = scoped.filter((event) => event.type === "user.marker").slice(0, maxItems);
     const failedRequests = this.getNetworkWaterfall(options.range)
-      .filter((entry) => entry.failed || (entry.status !== undefined && entry.status >= 400))
+      .filter((entry) => classifyNetworkOutcome(entry).isFailure)
       .slice(0, maxItems);
     const slowRequests = this.getNetworkWaterfall(options.range)
       .sort((left, right) => right.durationMs - left.durationMs)
@@ -2300,14 +2307,14 @@ function buildEndpointStats(entries: NetworkWaterfallEntry[]): Map<string, Endpo
         endpoint: normalizeEndpoint(entry.url),
         method: entry.method.toUpperCase(),
         count: 1,
-        failed: isFailedNetworkEntry(entry) ? 1 : 0,
+        failed: classifyNetworkOutcome(entry).isFailure ? 1 : 0,
         durations: [entry.durationMs]
       });
       continue;
     }
 
     current.count += 1;
-    current.failed += isFailedNetworkEntry(entry) ? 1 : 0;
+    current.failed += classifyNetworkOutcome(entry).isFailure ? 1 : 0;
     current.durations.push(entry.durationMs);
   }
 
@@ -2337,10 +2344,6 @@ function normalizeEndpoint(url: string): string {
     const queryIndex = url.indexOf("?");
     return queryIndex >= 0 ? url.slice(0, queryIndex) : url;
   }
-}
-
-function isFailedNetworkEntry(entry: { failed: boolean; status?: number }): boolean {
-  return entry.failed || (typeof entry.status === "number" && entry.status >= 400);
 }
 
 function percentile(values: number[], p: number): number {

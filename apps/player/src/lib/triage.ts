@@ -1,5 +1,5 @@
 import type { WebBlackboxEvent } from "@webblackbox/protocol";
-import type { NetworkWaterfallEntry } from "@webblackbox/player-sdk";
+import { classifyNetworkOutcome, type NetworkWaterfallEntry } from "@webblackbox/player-sdk";
 
 export type TriageStats = {
   firstError: WebBlackboxEvent | null;
@@ -27,7 +27,7 @@ export function computeTriageStats(
   entries: NetworkWaterfallEntry[],
   slowRequestMs: number
 ): TriageStats {
-  const failedRequests = entries.filter((entry) => entry.failed).length;
+  const failedRequests = entries.filter((entry) => classifyNetworkOutcome(entry).isFailure).length;
   const slowRequests = entries.filter((entry) => entry.durationMs >= slowRequestMs).length;
 
   return {

@@ -4,7 +4,30 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ChunkTimeIndexEntry, ExportManifest, WebBlackboxEvent } from "@webblackbox/protocol";
 
-import { WebBlackboxPlayer } from "./index.js";
+import { classifyNetworkOutcome, WebBlackboxPlayer } from "./index.js";
+
+describe("classifyNetworkOutcome", () => {
+  it.each([
+    [503, false, true],
+    [401, false, true],
+    [503, true, true],
+    [undefined, true, false],
+    [undefined, false, false],
+    [0, false, false],
+    [200, false, false],
+    [304, false, false],
+    [Infinity, false, false]
+  ] as const)(
+    "classifies status %s with a recorded transport failure of %s",
+    (status, failed, httpError) => {
+      expect(classifyNetworkOutcome({ status, failed })).toEqual({
+        httpError,
+        transportFailed: failed,
+        isFailure: httpError || failed
+      });
+    }
+  );
+});
 
 describe("WebBlackboxPlayer", () => {
   it("opens archive and supports query/search/getBlob", async () => {

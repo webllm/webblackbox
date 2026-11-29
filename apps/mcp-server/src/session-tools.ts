@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { extname, resolve } from "node:path";
-import { WebBlackboxPlayer } from "@webblackbox/player-sdk";
+import { classifyNetworkOutcome, WebBlackboxPlayer } from "@webblackbox/player-sdk";
 import { z } from "zod";
 
 const ARCHIVE_EXTENSIONS = new Set([".webblackbox", ".zip"]);
@@ -419,7 +419,7 @@ export async function summarizeSession(args: SessionSummaryArgs): Promise<{
   );
 
   const failedRequests = waterfall
-    .filter((entry) => isFailedRequest(entry))
+    .filter((entry) => classifyNetworkOutcome(entry).isFailure)
     .sort((left, right) => right.durationMs - left.durationMs)
     .slice(0, topN)
     .map((entry) => ({
@@ -469,7 +469,7 @@ export async function summarizeSession(args: SessionSummaryArgs): Promise<{
         errors: derived.totals.errors,
         requests: derived.totals.requests,
         actionSpans: derived.actionSpans.length,
-        failedRequests: waterfall.filter((entry) => isFailedRequest(entry)).length,
+        failedRequests: waterfall.filter((entry) => classifyNetworkOutcome(entry).isFailure).length,
         slowRequests: waterfall.filter((entry) => entry.durationMs >= slowRequestMs).length
       },
       range: {
@@ -591,7 +591,7 @@ export async function summarizeNetworkIssues(args: NetworkIssuesArgs): Promise<{
   >();
 
   for (const entry of waterfall) {
-    if (!isFailedRequest(entry) && entry.durationMs < slowMs) {
+    if (!classifyNetworkOutcome(entry).isFailure && entry.durationMs < slowMs) {
       continue;
     }
 
@@ -622,7 +622,7 @@ export async function summarizeNetworkIssues(args: NetworkIssuesArgs): Promise<{
     },
     totals: {
       requests: waterfall.length,
-      failed: waterfall.filter((entry) => isFailedRequest(entry)).length,
+      failed: waterfall.filter((entry) => classifyNetworkOutcome(entry).isFailure).length,
       slow: waterfall.filter((entry) => entry.durationMs >= slowMs).length
     },
     issues
@@ -878,7 +878,7 @@ export async function findRootCauseCandidates(args: RootCauseCandidatesArgs): Pr
     const nearbyNetwork = waterfall
       .filter(
         (entry) =>
-          (entry.failed || (typeof entry.status === "number" && entry.status >= 400)) &&
+          classifyNetworkOutcome(entry).isFailure &&
           entry.endMono <= event.mono &&
           entry.endMono >= event.mono - windowMs
       )
@@ -1724,7 +1724,7 @@ function summarizeNetworkMetrics(
 
   return {
     total: entries.length,
-    failed: entries.filter((entry) => isFailedRequest(entry)).length,
+    failed: entries.filter((entry) => classifyNetworkOutcome(entry).isFailure).length,
     slowOver1000ms: entries.filter((entry) => entry.durationMs >= slowThresholdMs).length,
     p95DurationMs
   };
@@ -1750,7 +1750,7 @@ function collectFailedRequests(
   durationMs: number;
 }> {
   return entries
-    .filter((entry) => isFailedRequest(entry))
+    .filter((entry) => classifyNetworkOutcome(entry).isFailure)
     .sort((left, right) => right.durationMs - left.durationMs)
     .slice(0, limit)
     .map((entry) => ({
@@ -1824,10 +1824,6 @@ function buildErrorFingerprint(event: { type: string; data: unknown }): string {
     asString(payload?.name);
 
   return message ? `${event.type}:${compactText(message, 200)}` : event.type;
-}
-
-function isFailedRequest(entry: { failed: boolean; status?: number }): boolean {
-  return entry.failed || (typeof entry.status === "number" && entry.status >= 400);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
