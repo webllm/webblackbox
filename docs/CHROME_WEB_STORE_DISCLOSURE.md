@@ -6,10 +6,13 @@ WebBlackbox records browser debugging metadata for sessions that the user explic
 
 ## Permission Rationale
 
-- `activeTab`: grants temporary access to the active tab after a user gesture.
-- `scripting`: injects capture code only after recording starts.
-- `storage`: stores local settings, local session metadata, and local audit records.
-- `downloads`: saves user-requested archive exports.
+- `activeTab` grants temporary access to the active tab after a user gesture.
+- `scripting` injects capture code after recording starts.
+- `storage` stores local settings and redacted audit records and reads managed policies.
+- `offscreen` runs the local recording pipeline in an extension document.
+- `tabCapture` supplies the selected tab's media stream for the optional screen-recording feature.
+- `alarms` wakes the extension to delete recordings at their retention deadline.
+- `downloads` saves user-requested archive exports and reports when the download finishes.
 
 The store-safe profile does not request `debugger`, persistent `<all_urls>` host permissions, or always-on all-sites content scripts.
 
@@ -17,7 +20,7 @@ The store-safe profile does not request `debugger`, persistent `<all_urls>` host
 
 Default capture masks or disables raw input values, DOM text, screenshots, storage values, cookies, raw headers, request bodies, and response bodies. Exports include a privacy manifest and scanner result.
 
-Real-user exports and public shares require encryption. The public share server does not receive archive passphrases or decryption keys.
+The extension encrypts recorded data in the Chrome profile. Users can enter a passphrase to encrypt a local export or leave it blank for a local plaintext copy. Public shares require an encrypted archive and a passing privacy scan. Archive passphrases stay with the user.
 
 ## Limited Use Statement
 

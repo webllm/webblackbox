@@ -26,6 +26,7 @@ The event processing pipeline for WebBlackbox. Handles chunking, indexing, blob 
 - **Codec** — NDJSON chunk codec support for `none`, `gzip`, `br`, and `zst`
 - **Archive Export** — Creates `.webblackbox` ZIP archives with optional AES-GCM encryption
 - **PipelineStorage** — Abstract storage interface with in-memory implementation
+- **Encrypted IndexedDB** — `IndexedDbPipelineStorage.openEncrypted(databaseName)` opens a profile-local store with a non-extractable key and migrates existing recording data. Storage-only clients can import from `@webblackbox/pipeline/storage`.
 - **IndexedDB Quota Recovery** — Indexed storage evicts oldest sessions on quota pressure (best-effort)
 
 ## Usage
@@ -256,6 +257,9 @@ In-memory implementation using Maps. Features:
 ```
 session.webblackbox (ZIP)
 ├── manifest.json           # Export metadata
+├── privacy/
+│   ├── manifest.json       # Effective policy and scan result, when present
+│   └── site.json           # Private page title in encrypted exports, when present
 ├── events/
 │   ├── C-000001.ndjson     # Event chunks (NDJSON)
 │   └── ...
@@ -282,7 +286,7 @@ When a passphrase is provided:
 
 - **KDF**: PBKDF2 with SHA-256, 120,000 iterations, random salt
 - **Encryption**: AES-GCM with per-file random IVs
-- **Scope**: Event chunks, indexes, blobs, and the integrity hash list are encrypted
+- Encryption covers event chunks, indexes, blobs, privacy entries, and the integrity hash list. The public site entry contains the sanitized origin. Readers recover the title after decryption.
 - **Manifest**: Remains unencrypted (contains encryption metadata); its hash is covered by the encrypted hash list
 - **Integrity**: SHA-256 hashes computed on encrypted content
 - **Readers**: refuse an encrypted archive whose hash list or any session-content entry is missing from the encryption map, so archives written before the hash list was encrypted cannot be opened

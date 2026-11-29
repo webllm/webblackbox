@@ -16,11 +16,13 @@ By default, WebBlackbox does not collect raw input values, DOM text, screenshots
 
 ## Local Storage
 
-Captured sessions remain local until the user exports or shares an archive. Local stopped sessions are subject to retention controls, and enterprise policies can cap local retention.
+The extension encrypts recorded events, blobs, indexes and session details (including titles and notes) in IndexedDB using a non-extractable AES-GCM key stored in the Chrome profile. Existing recordings migrate when the updated extension opens the store. The session list restores stopped and interrupted recordings after restart. The effective local retention period starts when recording stops, or at the last recorded event for an interrupted session. Enterprise policy can shorten this period.
 
 ## Export And Share
 
-Real-user archives must be encrypted before export or share. The public share server stores encrypted archive bytes and redacted public metadata. It does not receive archive passphrases or decryption keys, and it rejects encrypted uploads that leave private archive files, including event chunks, blobs, indexes, or privacy manifests, in plaintext.
+Entering an export passphrase encrypts the archive. Leaving the passphrase blank in the extension produces a plaintext file for local use. The extension keeps the source recording until Chrome confirms that the download completed.
+
+The Player checks encryption and privacy findings before uploading. Public sharing requires an encrypted archive with a passing privacy preflight. An encrypted export stores its page title in a private entry and includes it in the privacy scan. Older encrypted archives with a title in the public manifest need a fresh export before sharing. The share server receives encrypted archive bytes and redacted public metadata. The archive passphrase stays with the user.
 
 Public share links expire, can be revoked, and generate redacted audit events. Audit records do not include captured payloads, passphrases, API keys, raw URLs, raw selectors, or archive plaintext.
 
