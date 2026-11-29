@@ -9,7 +9,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import JSZip from "jszip";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const tsxCli = require.resolve("tsx/cli");
@@ -315,6 +315,22 @@ describe("share-server", () => {
     expect(response.status).toBe(400);
     expect(payload.error).toBe("Encrypted WebBlackbox archive contains plaintext private files.");
     expect(payload.plaintextEncryptedPaths).toContain(TEXT_BLOB_FIXTURE_PATH);
+  });
+
+  it("removes retained archive bytes without restart or list traffic", async () => {
+    const server = await startShareServer({
+      WEBBLACKBOX_SHARE_DEFAULT_TTL_MS: "1000",
+      WEBBLACKBOX_SHARE_RETAIN_EXPIRED_MS: "1000"
+    });
+    const { shareId } = await uploadEncryptedFixture(server);
+    const file = resolve(server.dataDir, "archives", shareId + ".webblackbox");
+    expect((await readFile(file)).length).toBeGreaterThan(0);
+    await vi.waitFor(
+      async () => {
+        await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+      },
+      { timeout: 4000, interval: 80 }
+    );
   });
 
   it("expires shares and blocks archive download after ttl", async () => {

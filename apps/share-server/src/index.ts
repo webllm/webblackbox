@@ -163,6 +163,8 @@ const MAX_TRACKED_RATE_BUCKETS = 4096;
 const uploadRateWindows = new Map<string, { count: number; resetAt: number; lastSeenAt: number }>();
 const shareReadSessions = new Map<string, ShareReadSession>();
 let rateLimitCleanupCounter = 0;
+let pruneTimer: ReturnType<typeof setTimeout> | undefined;
+let nextPruneAt = Infinity;
 
 void startShareServer().catch((error) => {
   console.error("[share-server] startup failed", error);
@@ -478,6 +480,7 @@ async function handleUpload(
 
   await writeFile(archivePath, bytes);
   await writeRecord(record);
+  schedulePrune(expiresAtForRetention(record));
   await writeShareAuditEvent(request, {
     action: "upload",
     shareId: id,
@@ -1352,22 +1355,41 @@ function resolveShareTtlMs(request: IncomingMessage): number {
   return Math.min(SHARE_MAX_TTL_MS, Math.max(1_000, requestedTtl));
 }
 
+function expiresAtForRetention(record: ShareRecord): number {
+  return resolveShareExpiresAt(record) + Math.max(0, SHARE_RETAIN_EXPIRED_MS);
+}
+
+function schedulePrune(deadline: number): void {
+  if (deadline >= nextPruneAt) return;
+  nextPruneAt = deadline;
+  clearTimeout(pruneTimer);
+  pruneTimer = setTimeout(
+    () => {
+      nextPruneAt = Infinity;
+      void pruneExpiredShareRecords(Date.now()).catch((error) => {
+        console.warn("[share-server] retention cleanup failed", error);
+        schedulePrune(Date.now() + 60_000);
+      });
+    },
+    Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647)
+  );
+  pruneTimer.unref();
+}
+
 async function pruneExpiredShareRecords(now: number): Promise<void> {
   const records = await loadAllRecords();
-  const retentionMs = Math.max(0, SHARE_RETAIN_EXPIRED_MS);
 
   await Promise.all(
     records.map(async (record) => {
-      const retentionDeadline = resolveShareExpiresAt(record) + retentionMs;
+      const retentionDeadline = expiresAtForRetention(record);
 
       if (retentionDeadline > now) {
+        schedulePrune(retentionDeadline);
         return;
       }
 
-      await Promise.all([
-        rm(recordPathForId(record.id), { force: true }),
-        rm(archivePathForId(record.id), { force: true })
-      ]);
+      await rm(archivePathForId(record.id), { force: true });
+      await rm(recordPathForId(record.id), { force: true });
     })
   );
 }
