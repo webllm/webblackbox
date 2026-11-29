@@ -43,6 +43,37 @@ describe("session tools", () => {
     ]);
   });
 
+  it("returns a fast HTTP failure before a slow success when only one issue is requested", async () => {
+    const root = await mkdtemp(join(tmpdir(), "wb-mcp-network-order-"));
+    tempDirs.push(root);
+    const path = join(root, "network.webblackbox");
+    const event = { v: 1, sid: "S", tab: 1, type: "network.response" } as const;
+    await writeFile(
+      path,
+      await createArchiveFixture([
+        {
+          ...event,
+          id: "slow",
+          ref: { req: "list" },
+          t: 1700,
+          mono: 1700,
+          data: { url: "/list", status: 200, duration: 1700 }
+        },
+        {
+          ...event,
+          id: "failed",
+          ref: { req: "save" },
+          t: 1712,
+          mono: 1712,
+          data: { url: "/save", status: 503, duration: 12 }
+        }
+      ])
+    );
+    const result = await summarizeNetworkIssues({ path, limit: 1 });
+    expect(result.totals).toEqual({ requests: 2, failed: 1, slow: 1 });
+    expect(result.issues).toMatchObject([{ reqId: "save", status: 503, failed: false }]);
+  });
+
   it("lists archive files and ignores non-archive files", async () => {
     const root = await mkdtemp(join(tmpdir(), "wb-mcp-list-"));
     tempDirs.push(root);

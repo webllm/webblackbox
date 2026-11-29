@@ -611,7 +611,10 @@ export async function summarizeNetworkIssues(args: NetworkIssuesArgs): Promise<{
   const issues = [...issuesByReqId.values()]
     .sort(
       (left, right) =>
-        Number(right.failed) - Number(left.failed) || right.durationMs - left.durationMs
+        Number(classifyNetworkOutcome(right).isFailure) -
+          Number(classifyNetworkOutcome(left).isFailure) ||
+        Number(right.failed) - Number(left.failed) ||
+        right.durationMs - left.durationMs
     )
     .slice(0, limit);
 
