@@ -8,6 +8,7 @@
     "paths": {
       "@webblackbox/cdp-router": ["../../packages/cdp-router/src/index.ts"],
       "@webblackbox/pipeline": ["../../packages/pipeline/src/index.ts"],
+      "@webblackbox/pipeline/storage": ["../../packages/pipeline/src/storage.ts"],
       "@webblackbox/protocol": ["../../packages/protocol/src/index.ts"],
       "@webblackbox/recorder": ["../../packages/recorder/src/index.ts"],
       "webblackbox": ["../../packages/webblackbox/src/index.ts"],
