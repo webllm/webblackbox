@@ -41,7 +41,8 @@ function parseArgs(args) {
   const packageArchive = args.includes("--package");
   const outputDir = readFlagValue(args, "--output-dir");
   const outputPath = readFlagValue(args, "--output");
-  const profile = readFlagValue(args, "--profile") ?? "dev";
+  const profile =
+    readFlagValue(args, "--profile") ?? (release || packageArchive ? "store-safe" : "dev");
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];

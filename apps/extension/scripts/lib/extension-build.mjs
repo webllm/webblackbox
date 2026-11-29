@@ -332,15 +332,16 @@ export async function createChromeArchive({ sourceDir = buildDir, outputPath } =
   }
 
   const archiveSlug = slugify(EXTENSION_ARCHIVE_SLUG);
+  const suffix = sourceProfile === "store-safe" ? "-chrome.zip" : "-chrome-dev.zip";
   const resolvedOutputPath = outputPath
     ? resolve(process.cwd(), outputPath)
-    : resolve(distDir, `${archiveSlug}-${version}-chrome.zip`);
+    : resolve(distDir, `${archiveSlug}-${version}${suffix}`);
 
   await mkdir(dirname(resolvedOutputPath), { recursive: true });
   await mkdir(distDir, { recursive: true });
 
   if (!outputPath) {
-    await removeStaleArchives(distDir, archiveSlug, resolvedOutputPath);
+    await removeStaleArchives(distDir, archiveSlug, suffix, resolvedOutputPath);
   }
 
   await rm(resolvedOutputPath, { force: true });
@@ -485,12 +486,12 @@ function inferManifestProfile(manifest) {
   return "dev";
 }
 
-async function removeStaleArchives(directory, slug, keepPath) {
+async function removeStaleArchives(directory, slug, suffix, keepPath) {
   const entries = await readdir(directory).catch(() => []);
 
   await Promise.all(
     entries
-      .filter((entry) => entry.startsWith(`${slug}-`) && entry.endsWith("-chrome.zip"))
+      .filter((entry) => entry.startsWith(`${slug}-`) && entry.endsWith(suffix))
       .map(async (entry) => {
         const candidatePath = resolve(directory, entry);
 
