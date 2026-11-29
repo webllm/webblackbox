@@ -1,6 +1,6 @@
 import type { ChunkCodec, ChunkTimeIndexEntry, WebBlackboxEvent } from "@webblackbox/protocol";
 
-import { createChunkId } from "@webblackbox/protocol";
+import { createChunkId, eventTimeBounds } from "@webblackbox/protocol";
 
 import { encodeChunkEvents } from "./codec.js";
 import { sha256Hex } from "./hash.js";
@@ -79,17 +79,12 @@ export class EventChunker {
     }
 
     const bytes = encoded.bytes;
-    const first = events[0];
-    const last = events[events.length - 1];
 
     return {
       meta: {
         chunkId: createChunkId(sequence),
         seq: sequence,
-        tStart: first?.t ?? 0,
-        tEnd: last?.t ?? 0,
-        monoStart: first?.mono ?? 0,
-        monoEnd: last?.mono ?? 0,
+        ...eventTimeBounds(events),
         eventCount: events.length,
         byteLength: bytes.byteLength,
         codec: encoded.codec,

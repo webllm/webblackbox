@@ -214,6 +214,7 @@ export const sessionMetadataSchema = z
 
 export const chunkTimeIndexEntrySchema = z
   .object({
+    bounds: z.literal("extrema").optional(),
     chunkId: z.string().min(1),
     seq: z.number().int().nonnegative(),
     tStart: z.number().finite(),

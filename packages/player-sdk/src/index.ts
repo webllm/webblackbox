@@ -18,6 +18,7 @@ import {
   ArchiveDecompressionLimitError,
   assertArchiveDecompressionLimits,
   assertEncryptedArchiveCoverage,
+  eventTimeBounds,
   extractRequestId,
   inferBlobMime,
   readArchiveEntryBytes,
@@ -3059,14 +3060,19 @@ async function readEventChunkSources(
       );
     }
 
-    chunks.push({
+    const chunk = {
       chunkId: descriptor.chunkId,
       path,
       seq: descriptor.seq,
       monoStart: descriptor.monoStart,
       monoEnd: descriptor.monoEnd,
       bytes
-    });
+    };
+    if (options.range && !Number.isFinite(chunk.monoStart)) {
+      Object.assign(chunk, eventTimeBounds(parseChunkEvents(chunk)));
+      if (!chunkSourceIntersectsRange(chunk, options.range)) continue;
+    }
+    chunks.push(chunk);
   }
 
   return chunks.sort((left, right) => left.seq - right.seq);
@@ -3085,16 +3091,19 @@ function buildEventChunkDescriptors(
 
   if (Array.isArray(timeIndex) && timeIndex.length > 0) {
     return timeIndex
-      .filter((entry) => !range || chunkIntersectsRange(entry, range))
-      .sort((left, right) => left.seq - right.seq)
-      .map((entry) => ({
-        chunkId: entry.chunkId,
-        path: `events/${entry.chunkId}.ndjson`,
-        seq: entry.seq,
-        monoStart: entry.monoStart,
-        monoEnd: entry.monoEnd,
-        codec: entry.codec
-      }));
+      .map((entry) => {
+        const known = entry.bounds === "extrema" || entry.eventCount <= 2;
+        return {
+          chunkId: entry.chunkId,
+          path: `events/${entry.chunkId}.ndjson`,
+          seq: entry.seq,
+          monoStart: known ? Math.min(entry.monoStart, entry.monoEnd) : -Infinity,
+          monoEnd: known ? Math.max(entry.monoStart, entry.monoEnd) : Infinity,
+          codec: entry.codec
+        };
+      })
+      .filter((entry) => !range || chunkSourceIntersectsRange(entry, range))
+      .sort((left, right) => left.seq - right.seq);
   }
 
   return Object.keys(zip.files)
@@ -3130,7 +3139,10 @@ function parseChunkEvents(chunk: EventChunkSource): WebBlackboxEvent[] {
   return events;
 }
 
-function chunkSourceIntersectsRange(chunk: EventChunkSource, range: PlayerRange): boolean {
+function chunkSourceIntersectsRange(
+  chunk: Pick<EventChunkSource, "monoStart" | "monoEnd">,
+  range: PlayerRange
+): boolean {
   if (
     Number.isFinite(chunk.monoEnd) &&
     range.monoStart !== undefined &&
@@ -3144,18 +3156,6 @@ function chunkSourceIntersectsRange(chunk: EventChunkSource, range: PlayerRange)
     range.monoEnd !== undefined &&
     chunk.monoStart > range.monoEnd
   ) {
-    return false;
-  }
-
-  return true;
-}
-
-function chunkIntersectsRange(entry: ChunkTimeIndexEntry, range: PlayerRange): boolean {
-  if (range.monoStart !== undefined && entry.monoEnd < range.monoStart) {
-    return false;
-  }
-
-  if (range.monoEnd !== undefined && entry.monoStart > range.monoEnd) {
     return false;
   }
 

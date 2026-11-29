@@ -1252,6 +1252,21 @@ describe("pipeline", () => {
     expect(new Set(stored).size).toBe(8);
   });
 
+  it("indexes the full extent of events received out of time order", async () => {
+    const pipeline = new FlightRecorderPipeline({
+      storage: new MemoryPipelineStorage(),
+      session: SESSION
+    });
+    await pipeline.start();
+    await pipeline.ingestBatch([100, 175, 120].map((t) => createEvent("E-" + t, "user.click", t)));
+    expect((await pipeline.finalizeIndexes()).time[0]).toMatchObject({
+      tStart: 100,
+      tEnd: 175,
+      monoStart: 100,
+      monoEnd: 175
+    });
+  });
+
   it("retries the same finalized chunk after a storage write fails", async () => {
     const storage = new MemoryPipelineStorage();
     const pipeline = new FlightRecorderPipeline({ storage, session: SESSION });

@@ -14,6 +14,7 @@ import {
   CHUNK_CODECS,
   DEFAULT_ARCHIVE_DECOMPRESSION_LIMITS,
   DEFAULT_EXPORT_POLICY,
+  eventTimeBounds,
   sanitizeUrlForPrivacy
 } from "@webblackbox/protocol";
 
@@ -190,8 +191,19 @@ export class FlightRecorderPipeline {
     this.assertExportEncryptionPolicy(options);
     await this.flush();
     const rawChunks = await this.options.storage.listChunks(this.options.session.sid);
+    for (const chunk of rawChunks) {
+      if (!chunk.meta.bounds) {
+        chunk.meta = {
+          ...chunk.meta,
+          ...eventTimeBounds(await decodeChunkEvents(chunk.bytes, chunk.meta.codec))
+        };
+      }
+    }
     const exportPolicy = resolveExportPolicy(options, {
-      latestEventTimestamp: rawChunks[rawChunks.length - 1]?.meta.tEnd,
+      latestEventTimestamp: rawChunks.reduce(
+        (latest, chunk) => Math.max(latest, chunk.meta.tEnd),
+        -Infinity
+      ),
       sessionStartedAt: this.options.session.startedAt,
       sessionEndedAt: this.options.session.endedAt
     });
@@ -418,18 +430,13 @@ export class FlightRecorderPipeline {
 
       const encoded = await encodeChunkEvents(filtered, chunk.meta.codec);
       const bytes = encoded.bytes;
-      const first = filtered[0];
-      const last = filtered[filtered.length - 1];
 
       output.push({
         chunk: {
           sid: chunk.sid,
           meta: {
             ...chunk.meta,
-            tStart: first?.t ?? chunk.meta.tStart,
-            tEnd: last?.t ?? chunk.meta.tEnd,
-            monoStart: first?.mono ?? chunk.meta.monoStart,
-            monoEnd: last?.mono ?? chunk.meta.monoEnd,
+            ...eventTimeBounds(filtered),
             eventCount: filtered.length,
             byteLength: bytes.byteLength,
             codec: encoded.codec,
@@ -662,8 +669,8 @@ export class FlightRecorderPipeline {
   }
 
   private buildManifest(chunks: StoredChunk[], blobCount: number): ExportManifest {
-    const first = chunks[0]?.meta.tStart ?? this.options.session.startedAt;
-    const last = chunks[chunks.length - 1]?.meta.tEnd ?? this.options.session.startedAt;
+    const first = chunks.reduce((value, chunk) => Math.min(value, chunk.meta.tStart), Infinity);
+    const last = chunks.reduce((value, chunk) => Math.max(value, chunk.meta.tEnd), -Infinity);
     const chunkCodec = chunks[0]?.meta.codec ?? this.chunkCodec;
 
     return {
