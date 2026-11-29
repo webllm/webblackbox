@@ -1,0 +1,91 @@
+{
+  "type": "object",
+  "properties": {
+    "enterprisePolicy": {
+      "type": "object",
+      "properties": {
+        "siteAllowlist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "siteDenylist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dataCategoryCaps": {
+          "type": "object",
+          "properties": {
+            "actions": {
+              "type": "string",
+              "enum": ["metadata", "masked", "allow"]
+            },
+            "inputs": {
+              "type": "string",
+              "enum": ["none", "length-only", "masked", "allow"]
+            },
+            "dom": {
+              "type": "string",
+              "enum": ["off", "wireframe", "masked", "allow"]
+            },
+            "screenshots": {
+              "type": "string",
+              "enum": ["off", "masked", "allow"]
+            },
+            "screenRecordings": {
+              "type": "string",
+              "enum": ["off", "allow"]
+            },
+            "console": {
+              "type": "string",
+              "enum": ["off", "metadata", "sanitized", "allow"]
+            },
+            "network": {
+              "type": "string",
+              "enum": ["metadata", "headers-allowlist", "body-allowlist"]
+            },
+            "storage": {
+              "type": "string",
+              "enum": ["off", "counts-only", "names-only", "lengths-only", "allow"]
+            },
+            "indexedDb": {
+              "type": "string",
+              "enum": ["off", "counts-only", "names-only"]
+            },
+            "cookies": {
+              "type": "string",
+              "enum": ["off", "count-only", "names-only"]
+            },
+            "cdp": {
+              "type": "string",
+              "enum": ["off", "safe-subset", "full"]
+            },
+            "heapProfiles": {
+              "type": "string",
+              "enum": ["off", "lab-only"]
+            }
+          }
+        },
+        "disableLabMode": {
+          "type": "boolean"
+        },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "localTtlMs": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "shareTtlMs": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

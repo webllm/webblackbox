@@ -99,6 +99,10 @@ describe("extension build manifest", () => {
       expect(packagedManifest.version).toBe("1.2.3");
       expect(packagedManifest).not.toHaveProperty("key");
       expect(zip.file("popup.js")).toBeTruthy();
+      const schema = JSON.parse(
+        await zip.file(packagedManifest.storage.managed_schema).async("text")
+      );
+      expect(schema.properties.enterprisePolicy.properties).toHaveProperty("siteDenylist");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -140,6 +144,10 @@ describe("extension build manifest", () => {
 
 async function writeBuildFixture(outputDir, manifest) {
   const fixtureFiles = {
+    "managed-policy.json": await readFile(
+      new URL("../../public/managed-policy.json", import.meta.url),
+      "utf8"
+    ),
     "manifest.json": `${JSON.stringify(manifest, null, 2)}\n`,
     "_locales/en/messages.json": '{"extensionName":{"message":"WebBlackbox"}}\n',
     "_locales/zh_CN/messages.json": '{"extensionName":{"message":"WebBlackbox"}}\n',

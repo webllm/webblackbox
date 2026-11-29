@@ -23,6 +23,7 @@ const EXTENSION_DEVELOPMENT_KEY =
 const EXTENSION_PAGE_CSP =
   "script-src 'self'; object-src 'self'; style-src 'self'; img-src 'self' data:;";
 const STATIC_PUBLIC_FILES = [
+  "managed-policy.json",
   "_locales",
   "offscreen.html",
   "options.html",
@@ -32,6 +33,7 @@ const STATIC_PUBLIC_FILES = [
   "icon"
 ];
 const REQUIRED_BUILD_FILES = [
+  "managed-policy.json",
   "manifest.json",
   "_locales/en/messages.json",
   "_locales/zh_CN/messages.json",
@@ -102,6 +104,7 @@ export function createExtensionManifest({ version, release = false, profile = "d
   const storeSafe = normalizedProfile === "store-safe";
   const manifest = {
     manifest_version: 3,
+    storage: { managed_schema: "managed-policy.json" },
     default_locale: EXTENSION_DEFAULT_LOCALE,
     name: EXTENSION_NAME,
     description: EXTENSION_DESCRIPTION,
@@ -193,6 +196,8 @@ export function validateExtensionManifest(
     issues.push("Development manifest must include the extension key.");
   }
 
+  if (manifest?.storage?.managed_schema !== "managed-policy.json")
+    issues.push("Missing managed enterprise policy schema.");
   const extensionPagesCsp = manifest?.content_security_policy?.extension_pages;
   if (typeof extensionPagesCsp !== "string" || extensionPagesCsp.length === 0) {
     issues.push("Manifest must declare an explicit content_security_policy.extension_pages.");
