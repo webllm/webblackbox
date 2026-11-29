@@ -664,32 +664,32 @@ async function readAvailableShareRecord(
   const record = await readRecord(id);
 
   if (!record) {
-    respondShareUnavailable(response, action, "not-found");
     await writeShareAuditEvent(request, {
       action,
       shareId: id,
       outcome: "not-found"
     });
+    respondShareUnavailable(response, action, "not-found");
     return null;
   }
 
   if (isShareExpired(record, Date.now())) {
-    respondShareUnavailable(response, action, "expired");
     await writeShareAuditEvent(request, {
       action,
       shareId: id,
       outcome: "expired"
     });
+    respondShareUnavailable(response, action, "expired");
     return null;
   }
 
   if (!allowRevoked && record.revokedAt) {
-    respondShareUnavailable(response, action, "revoked");
     await writeShareAuditEvent(request, {
       action,
       shareId: id,
       outcome: "revoked"
     });
+    respondShareUnavailable(response, action, "revoked");
     return null;
   }
 
