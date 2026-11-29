@@ -1,6 +1,6 @@
 import * as zlib from "node:zlib";
 import JSZip from "jszip";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ChunkTimeIndexEntry, ExportManifest, WebBlackboxEvent } from "@webblackbox/protocol";
 
@@ -208,41 +208,47 @@ describe("WebBlackboxPlayer", () => {
     }
   });
 
-  it("keeps large archive player pressure paths bounded", async () => {
-    const bytes = await createLargePressureArchive();
-    const heapSamples = [process.memoryUsage().heapUsed];
-    const player = await WebBlackboxPlayer.open(bytes);
-    heapSamples.push(process.memoryUsage().heapUsed);
+  describe("large archive", () => {
+    let bytes: Uint8Array;
+    beforeAll(async () => {
+      bytes = await createLargePressureArchive();
+    }, 30_000);
 
-    const searchResults = player.search("large-session-checkpoint", 25);
-    heapSamples.push(process.memoryUsage().heapUsed);
-    const networkWaterfall = player.getNetworkWaterfall();
-    heapSamples.push(process.memoryUsage().heapUsed);
-    const actionTimeline = player.getActionTimeline();
-    heapSamples.push(process.memoryUsage().heapUsed);
-    const replayDiagnostics = player.getReplayDiagnostics({
-      actions: actionTimeline,
-      waterfall: networkWaterfall
+    it("keeps large archive player pressure paths bounded", async () => {
+      const heapSamples = [process.memoryUsage().heapUsed];
+      const player = await WebBlackboxPlayer.open(bytes);
+      heapSamples.push(process.memoryUsage().heapUsed);
+
+      const searchResults = player.search("large-session-checkpoint", 25);
+      heapSamples.push(process.memoryUsage().heapUsed);
+      const networkWaterfall = player.getNetworkWaterfall();
+      heapSamples.push(process.memoryUsage().heapUsed);
+      const actionTimeline = player.getActionTimeline();
+      heapSamples.push(process.memoryUsage().heapUsed);
+      const replayDiagnostics = player.getReplayDiagnostics({
+        actions: actionTimeline,
+        waterfall: networkWaterfall
+      });
+      heapSamples.push(process.memoryUsage().heapUsed);
+      const domSnapshots = player.getDomSnapshots();
+      heapSamples.push(process.memoryUsage().heapUsed);
+      const firstScreenshot = await player.getBlob("large-shot-0000");
+      const firstResponseBody = await player.getBlob("large-body-0000");
+      heapSamples.push(process.memoryUsage().heapUsed);
+      const heapPeak = Math.max(...heapSamples);
+      const heapBaseline = Math.min(...heapSamples);
+
+      expect(bytes.byteLength).toBeGreaterThan(16 * 1024 * 1024);
+      expect(player.events.length).toBeGreaterThan(30_000);
+      expect(searchResults).toHaveLength(25);
+      expect(networkWaterfall).toHaveLength(6_000);
+      expect(actionTimeline).toHaveLength(6_000);
+      expect(replayDiagnostics).toHaveLength(6_000);
+      expect(domSnapshots).toHaveLength(300);
+      expect(firstScreenshot?.bytes.byteLength).toBe(32 * 1024);
+      expect(firstResponseBody?.bytes.byteLength).toBe(16 * 1024);
+      expect(heapPeak - heapBaseline).toBeLessThan(512 * 1024 * 1024);
     });
-    heapSamples.push(process.memoryUsage().heapUsed);
-    const domSnapshots = player.getDomSnapshots();
-    heapSamples.push(process.memoryUsage().heapUsed);
-    const firstScreenshot = await player.getBlob("large-shot-0000");
-    const firstResponseBody = await player.getBlob("large-body-0000");
-    heapSamples.push(process.memoryUsage().heapUsed);
-    const heapPeak = Math.max(...heapSamples);
-    const heapBaseline = Math.min(...heapSamples);
-
-    expect(bytes.byteLength).toBeGreaterThan(16 * 1024 * 1024);
-    expect(player.events.length).toBeGreaterThan(30_000);
-    expect(searchResults).toHaveLength(25);
-    expect(networkWaterfall).toHaveLength(6_000);
-    expect(actionTimeline).toHaveLength(6_000);
-    expect(replayDiagnostics).toHaveLength(6_000);
-    expect(domSnapshots).toHaveLength(300);
-    expect(firstScreenshot?.bytes.byteLength).toBe(32 * 1024);
-    expect(firstResponseBody?.bytes.byteLength).toBe(16 * 1024);
-    expect(heapPeak - heapBaseline).toBeLessThan(512 * 1024 * 1024);
   });
 
   it("opens archives with compressed chunk codecs", async () => {
