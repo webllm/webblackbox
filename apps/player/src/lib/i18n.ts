@@ -41,7 +41,47 @@ type PlayerMessages = {
   statusCounts: string;
   statusPanelOnly: string;
   statusPanelSelection: string;
-  quickTriage: string;
+  evidenceCounts: string;
+  evidenceFailed: string;
+  evidenceHttp: string;
+  evidenceTransport: string;
+  evidenceJs: string;
+  evidencePriority: string;
+  evidenceFinding: string;
+  evidenceRecent: string;
+  evidenceOther: string;
+  evidenceMeta: string;
+  evidenceEmpty: string;
+  evidenceChoose: string;
+  evidenceUnlinked: string;
+  evidenceClick: string;
+  evidenceClickButton: string;
+  evidenceSubmit: string;
+  evidenceInput: string;
+  evidenceDblClick: string;
+  evidenceKey: string;
+  evidenceNavigate: string;
+  evidenceMarker: string;
+  evidenceTransportEvent: string;
+  evidenceCanceled: string;
+  evidenceException: string;
+  evidenceRejection: string;
+  evidenceMissingMethod: string;
+  evidenceMissingUrl: string;
+  evidenceMissingStatus: string;
+  evidencePending: string;
+  evidenceReveal: string;
+  evidenceFirstMedia: string;
+  evidenceLaterMedia: string;
+  evidenceMediaOff: string;
+  evidenceMediaExcluded: string;
+  evidenceNoMedia: string;
+  evidenceShotsOff: string;
+  evidenceVideoOff: string;
+  evidenceShotsExcluded: string;
+  evidenceVideoExcluded: string;
+  evidenceNoShots: string;
+  evidenceNoVideo: string;
   maskResponsePreview: string;
   dismiss: string;
   cancel: string;
@@ -49,12 +89,6 @@ type PlayerMessages = {
   copy: string;
   copied: string;
   close: string;
-  preflightErrors: string;
-  preflightFailedReqs: string;
-  preflightSlowReqs: string;
-  preflightScreenshots: string;
-  preflightActions: string;
-  preflightOpenFullPlayer: string;
   preflightCopyBugReport: string;
   preflightJumpFirstError: string;
   preflightJumpSlowestRequest: string;
@@ -253,7 +287,6 @@ type PlayerMessages = {
   feedbackHarExported: string;
   feedbackGitHubIssueExported: string;
   feedbackJiraIssueExported: string;
-  feedbackQuickTriageDismissed: string;
   feedbackNoSupportedArchive: string;
   feedbackArchiveLoaded: string;
   feedbackArchiveLoadedWithoutPlayback: string;
@@ -324,7 +357,47 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     statusCounts: "{events} events | {errors} errors | {requests} requests",
     statusPanelOnly: "{panel} panel",
     statusPanelSelection: "{panel} panel | {selection}",
-    quickTriage: "Quick Triage",
+    evidenceCounts: "Entire archive",
+    evidenceFailed: "Affected requests",
+    evidenceHttp: "HTTP errors",
+    evidenceTransport: "Transport failures",
+    evidenceJs: "JS exceptions",
+    evidencePriority: "Inspect first",
+    evidenceFinding: "Recorded issue",
+    evidenceRecent: "Recent activity",
+    evidenceOther: "No HTTP, transport or JS errors found",
+    evidenceMeta: "This archive contains only recording metadata.",
+    evidenceEmpty: "This archive contains no events.",
+    evidenceChoose: "Choose an issue",
+    evidenceUnlinked: "Unassociated network event",
+    evidenceClick: "Click",
+    evidenceClickButton: "Click button",
+    evidenceSubmit: "Submit form",
+    evidenceInput: "Input",
+    evidenceDblClick: "Double-click",
+    evidenceKey: "Press key",
+    evidenceNavigate: "Navigation",
+    evidenceMarker: "User marker",
+    evidenceTransportEvent: "Transport failed",
+    evidenceCanceled: "Request canceled",
+    evidenceException: "JS exception",
+    evidenceRejection: "Unhandled rejection",
+    evidenceMissingMethod: "Method not recorded",
+    evidenceMissingUrl: "URL not recorded",
+    evidenceMissingStatus: "Response status not recorded",
+    evidencePending: "Outcome not recorded",
+    evidenceReveal: "Show in timeline",
+    evidenceFirstMedia: "Go to first visual",
+    evidenceLaterMedia: "The first visual is later in this recording.",
+    evidenceMediaOff: "Screenshots and recording were turned off.",
+    evidenceMediaExcluded: "Screenshots and recording were excluded from this export.",
+    evidenceNoMedia: "No visual media is recorded in this archive.",
+    evidenceShotsOff: "Screenshot capture was off.",
+    evidenceVideoOff: "Screen recording was off.",
+    evidenceShotsExcluded: "This export excludes screenshots.",
+    evidenceVideoExcluded: "This export excludes screen recording.",
+    evidenceNoShots: "No screenshots in the archive.",
+    evidenceNoVideo: "No screen recording in the archive.",
     maskResponsePreview: "Mask response preview",
     dismiss: "Dismiss",
     cancel: "Cancel",
@@ -332,12 +405,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     copy: "Copy",
     copied: "Copied",
     close: "Close",
-    preflightErrors: "Errors",
-    preflightFailedReqs: "Failed reqs",
-    preflightSlowReqs: "Slow reqs",
-    preflightScreenshots: "Screenshots",
-    preflightActions: "Actions",
-    preflightOpenFullPlayer: "Open Full Player",
     preflightCopyBugReport: "Copy Bug Report",
     preflightJumpFirstError: "Jump to first error",
     preflightJumpSlowestRequest: "Jump to slowest request",
@@ -543,7 +610,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     feedbackHarExported: "HAR exported.",
     feedbackGitHubIssueExported: "GitHub issue template exported.",
     feedbackJiraIssueExported: "Jira issue template exported.",
-    feedbackQuickTriageDismissed: "Quick triage dismissed.",
     feedbackNoSupportedArchive: "No supported archive found in drop payload.",
     feedbackArchiveLoaded: "Loaded {sourceName}",
     feedbackArchiveLoadedWithoutPlayback:
@@ -648,7 +714,47 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     statusCounts: "{events} 个事件 | {errors} 个错误 | {requests} 个请求",
     statusPanelOnly: "{panel} 面板",
     statusPanelSelection: "{panel} 面板 | {selection}",
-    quickTriage: "快速分诊",
+    evidenceCounts: "整份归档",
+    evidenceFailed: "异常请求",
+    evidenceHttp: "HTTP 错误",
+    evidenceTransport: "传输失败",
+    evidenceJs: "JS 异常",
+    evidencePriority: "优先查看",
+    evidenceFinding: "已记录的异常",
+    evidenceRecent: "最近活动",
+    evidenceOther: "未发现 HTTP 错误、传输失败或 JS 异常",
+    evidenceMeta: "此归档仅含录制元数据。",
+    evidenceEmpty: "此归档未包含事件。",
+    evidenceChoose: "选择异常",
+    evidenceUnlinked: "未关联的网络事件",
+    evidenceClick: "点击",
+    evidenceClickButton: "点击按钮",
+    evidenceSubmit: "提交表单",
+    evidenceInput: "输入",
+    evidenceDblClick: "双击",
+    evidenceKey: "按键",
+    evidenceNavigate: "页面导航",
+    evidenceMarker: "用户标记",
+    evidenceTransportEvent: "传输失败",
+    evidenceCanceled: "请求已取消",
+    evidenceException: "JS 异常",
+    evidenceRejection: "未处理的 Promise 拒绝",
+    evidenceMissingMethod: "方法未记录",
+    evidenceMissingUrl: "地址未记录",
+    evidenceMissingStatus: "响应状态未记录",
+    evidencePending: "结果未记录",
+    evidenceReveal: "在时间线中显示",
+    evidenceFirstMedia: "跳到首个画面",
+    evidenceLaterMedia: "首个画面在当前播放位置之后。",
+    evidenceMediaOff: "本次录制已关闭截图和录像。",
+    evidenceMediaExcluded: "本次导出未包含截图和录像。",
+    evidenceNoMedia: "归档中没有画面记录。",
+    evidenceShotsOff: "截图采集已关闭。",
+    evidenceVideoOff: "录像采集已关闭。",
+    evidenceShotsExcluded: "本次导出未包含截图。",
+    evidenceVideoExcluded: "本次导出未包含录像。",
+    evidenceNoShots: "归档中没有截图。",
+    evidenceNoVideo: "归档中没有录像。",
     maskResponsePreview: "遮罩响应预览",
     dismiss: "关闭",
     cancel: "取消",
@@ -656,12 +762,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     copy: "复制",
     copied: "已复制",
     close: "关闭",
-    preflightErrors: "错误",
-    preflightFailedReqs: "失败请求",
-    preflightSlowReqs: "慢请求",
-    preflightScreenshots: "截图",
-    preflightActions: "动作",
-    preflightOpenFullPlayer: "打开完整播放器",
     preflightCopyBugReport: "复制缺陷报告",
     preflightJumpFirstError: "跳到首个错误",
     preflightJumpSlowestRequest: "跳到最慢请求",
@@ -862,7 +962,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     feedbackHarExported: "已导出 HAR。",
     feedbackGitHubIssueExported: "已导出 GitHub issue 模板。",
     feedbackJiraIssueExported: "已导出 Jira issue 模板。",
-    feedbackQuickTriageDismissed: "已关闭快速分诊。",
     feedbackNoSupportedArchive: "拖放内容中没有找到受支持的归档。",
     feedbackArchiveLoaded: "已加载 {sourceName}",
     feedbackArchiveLoadedWithoutPlayback:

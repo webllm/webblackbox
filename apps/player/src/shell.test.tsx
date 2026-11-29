@@ -68,20 +68,17 @@ describe("PlayerShell", () => {
     expect(document.querySelector("#share-upload-confirm")).toBeInTheDocument();
   });
 
-  it("supports key UI interactions for triage and playback controls", async () => {
+  it("supports playback and response masking controls", async () => {
     const user = userEvent.setup();
     render(<PlayerShell />);
 
-    const quickTriageInput = screen.getByRole("spinbutton");
+    expect(document.getElementById("evidence-stage")).toHaveAttribute("hidden");
     const maskCheckbox = screen.getByLabelText("Mask response preview");
     const playbackRate = screen.getByLabelText("Speed");
 
-    await user.clear(quickTriageInput);
-    await user.type(quickTriageInput, "25");
     await user.click(maskCheckbox);
     await user.selectOptions(playbackRate, "2");
 
-    expect(quickTriageInput).toHaveValue(25);
     expect(maskCheckbox).not.toBeChecked();
     expect(playbackRate).toHaveValue("2");
   });

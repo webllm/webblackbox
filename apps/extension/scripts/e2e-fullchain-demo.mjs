@@ -3667,6 +3667,12 @@ async function waitForPlayerLoad(playerClient, timeoutMs, passphrase = "") {
           passphraseSubmitted = true;
         }
 
+        // This qualification inspects the entire capture, including events after the initial failure.
+        const timeline = document.getElementById('playback-progress');
+        if (document.querySelector('#evidence-title') && timeline && timeline.value !== timeline.max) {
+          timeline.value = timeline.max;
+          timeline.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         const eventCount = document.querySelectorAll('#timeline-list .event').length;
         const waterfallRows = document.querySelectorAll('#waterfall-body tr').length;
         const recordingMarkerCount = document.querySelectorAll(

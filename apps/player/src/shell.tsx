@@ -84,71 +84,11 @@ export function PlayerShell({ locale = "en" }: PlayerShellProps = {}): React.JSX
           </span>
         </div>
         <div className="status-actions">
-          <label className="triage-wrap" htmlFor="quick-triage-dismiss-seconds">
-            <span>{messages.quickTriage}</span>
-            <Input
-              id="quick-triage-dismiss-seconds"
-              type="number"
-              min="1"
-              max="120"
-              step="1"
-              defaultValue="10"
-            />
-            <span>s</span>
-          </label>
           <label className="mask-wrap" htmlFor="mask-response-preview">
             <Checkbox id="mask-response-preview" defaultChecked />
             {messages.maskResponsePreview}
           </label>
           <span id="feedback" className="feedback"></span>
-        </div>
-      </section>
-
-      <section id="preflight-panel" className="preflight-panel card" hidden>
-        <header className="preflight-head">
-          <div>
-            <h2 id="preflight-title">{messages.quickTriage}</h2>
-            <p id="preflight-meta" className="preflight-meta"></p>
-          </div>
-          <Button id="preflight-dismiss" type="button" variant="ghost">
-            {messages.dismiss}
-          </Button>
-        </header>
-        <div className="preflight-metrics">
-          <div className="preflight-pill">
-            <span>{messages.preflightErrors}</span>
-            <strong id="preflight-errors">0</strong>
-          </div>
-          <div className="preflight-pill">
-            <span>{messages.preflightFailedReqs}</span>
-            <strong id="preflight-failed-requests">0</strong>
-          </div>
-          <div className="preflight-pill">
-            <span>{messages.preflightSlowReqs}</span>
-            <strong id="preflight-slow-requests">0</strong>
-          </div>
-          <div className="preflight-pill">
-            <span>{messages.preflightScreenshots}</span>
-            <strong id="preflight-shots">0</strong>
-          </div>
-          <div className="preflight-pill">
-            <span>{messages.preflightActions}</span>
-            <strong id="preflight-actions">0</strong>
-          </div>
-        </div>
-        <div className="preflight-actions">
-          <Button id="preflight-open-player" type="button" variant="secondary">
-            {messages.preflightOpenFullPlayer}
-          </Button>
-          <Button id="preflight-copy-report" type="button" variant="secondary">
-            {messages.preflightCopyBugReport}
-          </Button>
-          <Button id="preflight-jump-error" type="button" variant="secondary">
-            {messages.preflightJumpFirstError}
-          </Button>
-          <Button id="preflight-jump-slowest" type="button" variant="secondary">
-            {messages.preflightJumpSlowestRequest}
-          </Button>
         </div>
       </section>
 
@@ -203,36 +143,39 @@ export function PlayerShell({ locale = "en" }: PlayerShellProps = {}): React.JSX
           </div>
         </div>
 
-        <div className="stage-frame" id="filmstrip-preview-wrap">
-          <img
-            id="filmstrip-preview"
-            alt={messages.previewAltScreenshotPlayback}
-            className="preview"
-            hidden
-          />
-          <video
-            id="filmstrip-recording"
-            className="preview preview-video"
-            aria-label={messages.previewAltRecordingPlayback}
-            muted
-            playsInline
-            preload="metadata"
-            hidden
-          ></video>
-          <svg id="filmstrip-trail-svg" className="preview-trail" aria-hidden="true"></svg>
-          <div id="filmstrip-cursor" className="preview-cursor" hidden></div>
-          <label id="stage-placeholder" className="stage-placeholder" htmlFor="archive-input">
-            <div className="stage-placeholder__content">
-              <img
-                className="stage-placeholder__logo"
-                src="./logo.png"
-                alt=""
-                width="88"
-                height="88"
-              />
-              <p className="stage-placeholder__text">{messages.stagePlaceholderLoadArchive}</p>
-            </div>
-          </label>
+        <div className="stage-body">
+          <div id="evidence-stage" hidden></div>
+          <div className="stage-frame" id="filmstrip-preview-wrap">
+            <img
+              id="filmstrip-preview"
+              alt={messages.previewAltScreenshotPlayback}
+              className="preview"
+              hidden
+            />
+            <video
+              id="filmstrip-recording"
+              className="preview preview-video"
+              aria-label={messages.previewAltRecordingPlayback}
+              muted
+              playsInline
+              preload="metadata"
+              hidden
+            ></video>
+            <svg id="filmstrip-trail-svg" className="preview-trail" aria-hidden="true"></svg>
+            <div id="filmstrip-cursor" className="preview-cursor" hidden></div>
+            <label id="stage-placeholder" className="stage-placeholder" htmlFor="archive-input">
+              <div className="stage-placeholder__content">
+                <img
+                  className="stage-placeholder__logo"
+                  src="./logo.png"
+                  alt=""
+                  width="88"
+                  height="88"
+                />
+                <p className="stage-placeholder__text">{messages.stagePlaceholderLoadArchive}</p>
+              </div>
+            </label>
+          </div>
         </div>
 
         <div className="transport-row">

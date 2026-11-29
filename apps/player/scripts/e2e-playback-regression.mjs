@@ -105,6 +105,31 @@ async function main() {
   await waitForPlayerReady(client, 20_000);
   await loadArchiveFile(client, archivePath);
 
+  const initial = await waitFor(
+    async () =>
+      client.evaluate(`
+    (() => {
+      const anchor = document.querySelector('[data-evidence-event][aria-pressed="true"]');
+      if (!anchor) return null;
+      const detail = JSON.parse(document.getElementById("event-details").textContent);
+      return {id:anchor.dataset.evidenceEvent, progress:Number(document.getElementById("playback-progress").value),
+        event:detail.event, offset:detail.playbackOffsetMs};
+    })()`),
+    25_000,
+    100,
+    "Initial evidence did not appear"
+  );
+  assert(
+    initial.id === "E-090" &&
+      initial.event.id === initial.id &&
+      initial.progress === 1500 &&
+      initial.offset === 1500 &&
+      initial.event.mono === 1_700_000_901_500,
+    "Player did not open at the original JS exception",
+    initial
+  );
+  await client.evaluate(`(() => {const progress=document.getElementById("playback-progress");
+      progress.value=progress.max;progress.dispatchEvent(new Event("input",{bubbles:true}));})()`);
   const loaded = await waitForPlaybackRegressionSnapshot(client, 25_000);
   assert(
     loaded.progressMax >= 2_350 && loaded.progressMax <= 2_450,

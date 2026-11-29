@@ -10,6 +10,8 @@ import {
   type StorageTimelineEntry,
   WebBlackboxPlayer
 } from "@webblackbox/player-sdk";
+import { createElement } from "react";
+import { describeAbsentMedia, EvidenceStage } from "./evidence-stage.js";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
@@ -94,7 +96,7 @@ import {
   writeStoredText
 } from "./lib/storage.js";
 import { compactText, shortUrl, truncateId } from "./lib/text.js";
-import { buildSessionTriage, type SessionTriage } from "./lib/triage.js";
+import { buildSessionTriage, type SessionTriage, type EvidenceItem } from "./lib/triage.js";
 import { PlayerShell, type PlayerShellProps } from "./shell.js";
 
 type TimelineFilter = "all" | "errors" | "network" | "storage" | "console";
@@ -223,6 +225,7 @@ type ScreenRecordingRecord = {
 
 type ArchiveModel = {
   triage: SessionTriage;
+  hasPlayback: boolean;
   rawMonoByEventId: Map<string, number>;
   events: WebBlackboxEvent[];
   eventScopeById: Map<string, EventScope>;
@@ -316,8 +319,12 @@ type PlayerState = {
   responsePreviewByHash: Map<string, ResponsePreview | null>;
   responseJsonExpanded: boolean;
   responseCopyText: string;
-  quickTriageAutoDismissMs: number;
-  preflightDismissTimer: number | null;
+  evidenceItem: EvidenceItem | null;
+  pinnedEventId: string | null;
+  mediaMessage: string;
+  firstMediaMono: number | null;
+  brokenRecordings: Map<string, string>;
+  brokenScreenshots: Map<string, string>;
 };
 
 type PublicShareSummary = {
@@ -360,6 +367,7 @@ type PublicShareSummary = {
 
 type SetPlayheadOptions = {
   fromPlayback?: boolean;
+  keepEvidence?: boolean;
   forcePanels?: boolean;
 };
 
@@ -381,17 +389,12 @@ const SCREEN_RECORDING_SEEK_DRIFT_SECONDS = 0.04;
 const PANEL_RENDER_BUCKET_MS = 120;
 const PLAYBACK_STEP_MS = 1_000;
 const TRIAGE_SLOW_REQUEST_MS = 1_000;
-const QUICK_TRIAGE_AUTO_DISMISS_DEFAULT_SECONDS = 10;
-const QUICK_TRIAGE_AUTO_DISMISS_MIN_SECONDS = 1;
-const QUICK_TRIAGE_AUTO_DISMISS_MAX_SECONDS = 120;
 const RESPONSE_PREVIEW_COLLAPSED_CHARS = 900;
 const RESPONSE_PREVIEW_EXPANDED_CHARS = 10_000;
 const LOG_GRID_SPLIT_MIN = 26;
 const LOG_GRID_SPLIT_MAX = 74;
 const LOG_GRID_SPLIT_KEY_STEP = 2;
 const LOG_GRID_SPLIT_STORAGE_KEY = "webblackbox.player.logGridSplit";
-const QUICK_TRIAGE_AUTO_DISMISS_SECONDS_STORAGE_KEY =
-  "webblackbox.player.quickTriageAutoDismissSeconds";
 const SHARE_SERVER_BASE_URL_STORAGE_KEY = "webblackbox.player.shareServerBaseUrl";
 const SHARE_SERVER_API_KEYS_STORAGE_KEY = "webblackbox.player.shareServerApiKeysByOrigin";
 const LEGACY_SHARE_SERVER_API_KEY_STORAGE_KEY = "webblackbox.player.shareServerApiKey";
@@ -465,8 +468,12 @@ const state: PlayerState = {
   responsePreviewByHash: new Map<string, ResponsePreview | null>(),
   responseJsonExpanded: false,
   responseCopyText: "",
-  quickTriageAutoDismissMs: readQuickTriageAutoDismissMs(),
-  preflightDismissTimer: null
+  evidenceItem: null,
+  pinnedEventId: null,
+  mediaMessage: "",
+  firstMediaMono: null,
+  brokenRecordings: new Map(),
+  brokenScreenshots: new Map()
 };
 
 function mountPlayerShell(): void {
@@ -499,18 +506,7 @@ const refs = {
   compareDetails: getElement<HTMLElement>("compare-details"),
   compareRegressions: getElement<HTMLElement>("compare-regressions"),
   feedback: getElement<HTMLElement>("feedback"),
-  preflightPanel: getElement<HTMLElement>("preflight-panel"),
-  preflightMeta: getElement<HTMLElement>("preflight-meta"),
-  preflightErrors: getElement<HTMLElement>("preflight-errors"),
-  preflightFailedRequests: getElement<HTMLElement>("preflight-failed-requests"),
-  preflightSlowRequests: getElement<HTMLElement>("preflight-slow-requests"),
-  preflightShots: getElement<HTMLElement>("preflight-shots"),
-  preflightActions: getElement<HTMLElement>("preflight-actions"),
-  preflightDismiss: getElement<HTMLButtonElement>("preflight-dismiss"),
-  preflightOpenPlayer: getElement<HTMLButtonElement>("preflight-open-player"),
-  preflightCopyReport: getElement<HTMLButtonElement>("preflight-copy-report"),
-  preflightJumpError: getElement<HTMLButtonElement>("preflight-jump-error"),
-  preflightJumpSlowest: getElement<HTMLButtonElement>("preflight-jump-slowest"),
+  evidenceStage: getElement<HTMLElement>("evidence-stage"),
   logGrid: getElement<HTMLElement>("log-grid"),
   logGridDivider: getElement<HTMLElement>("log-grid-divider"),
   textFilter: getElement<HTMLInputElement>("text-filter"),
@@ -530,7 +526,6 @@ const refs = {
   playbackForward: getElement<HTMLButtonElement>("playback-forward"),
   playbackRate: getElement<HTMLSelectElement>("playback-rate"),
   maskResponsePreview: getElement<HTMLInputElement>("mask-response-preview"),
-  quickTriageDismissSeconds: getElement<HTMLInputElement>("quick-triage-dismiss-seconds"),
   progressShell: getElement<HTMLElement>("progress-shell"),
   playbackProgress: getElement<HTMLInputElement>("playback-progress"),
   playbackMarkers: getElement<HTMLElement>("playback-markers"),
@@ -603,7 +598,7 @@ const refs = {
   playwrightDownload: getElement<HTMLButtonElement>("playwright-download")
 };
 
-refs.quickTriageDismissSeconds.value = String(Math.round(state.quickTriageAutoDismissMs / 1_000));
+const evidenceRoot = createRoot(refs.evidenceStage);
 
 const panelTabButtons = Array.from(
   refs.panelTabs.querySelectorAll<HTMLButtonElement>("button[data-log-panel]")
@@ -767,11 +762,6 @@ function bindGlobalActions(): void {
     }
   });
 
-  refs.quickTriageDismissSeconds.addEventListener("change", () => {
-    const rawSeconds = Number(refs.quickTriageDismissSeconds.value);
-    setQuickTriageAutoDismissSeconds(rawSeconds);
-  });
-
   refs.progressHoverResponseToggle.addEventListener("click", () => {
     state.responseJsonExpanded = !state.responseJsonExpanded;
 
@@ -913,6 +903,7 @@ function bindGlobalActions(): void {
     }
 
     pausePlayback();
+    releaseEvidence();
     state.selectedActionId = null;
     state.selectedEventId = eventId;
 
@@ -987,6 +978,7 @@ function bindGlobalActions(): void {
     }
 
     pausePlayback();
+    releaseEvidence();
     state.selectedRequestId = reqId;
     renderWaterfall();
   });
@@ -1029,7 +1021,7 @@ function bindGlobalActions(): void {
 
   refs.preview.addEventListener("error", () => {
     refs.preview.hidden = true;
-    clearScreenshotView(i18n.messages.screenshotDecodeFailed);
+    if (refs.preview.getAttribute("src")) failStageScreenshot(i18n.messages.screenshotDecodeFailed);
   });
 
   refs.recording.addEventListener("loadedmetadata", () => {
@@ -1039,7 +1031,8 @@ function bindGlobalActions(): void {
   });
 
   refs.recording.addEventListener("error", () => {
-    clearScreenRecordingView(i18n.messages.screenRecordingDecodeFailed);
+    if (refs.recording.getAttribute("src"))
+      failStageRecording(i18n.messages.screenRecordingDecodeFailed);
   });
 
   window.addEventListener("resize", () => {
@@ -1051,9 +1044,7 @@ function bindGlobalActions(): void {
 
   window.addEventListener("keydown", (event) => {
     const target = event.target as HTMLElement | null;
-    const tag = target?.tagName;
-
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    if (target?.closest("input, textarea, select, button, a, [contenteditable=true]")) {
       return;
     }
 
@@ -1210,29 +1201,6 @@ function bindGlobalActions(): void {
     if (jump === "slowest-request") {
       jumpToSlowestRequest();
     }
-  });
-
-  refs.preflightDismiss.addEventListener("click", () => {
-    hideQuickTriagePanel();
-  });
-
-  refs.preflightOpenPlayer.addEventListener("click", () => {
-    hideQuickTriagePanel();
-    setFeedback(i18n.messages.feedbackQuickTriageDismissed);
-  });
-
-  refs.preflightCopyReport.addEventListener("click", () => {
-    void copyBugReportFromQuickTriage();
-  });
-
-  refs.preflightJumpError.addEventListener("click", () => {
-    hideQuickTriagePanel();
-    jumpToFirstError();
-  });
-
-  refs.preflightJumpSlowest.addEventListener("click", () => {
-    hideQuickTriagePanel();
-    jumpToSlowestRequest();
   });
 
   refs.playwrightRefresh.addEventListener("click", () => {
@@ -1552,7 +1520,6 @@ async function loadPrimaryArchiveFile(file: File): Promise<void> {
 async function loadPrimaryArchiveBytes(bytes: Uint8Array, sourceName: string): Promise<void> {
   pausePlayback();
   hideProgressHover();
-  hideQuickTriagePanel();
   state.lastPanelBucket = Number.NEGATIVE_INFINITY;
 
   try {
@@ -1570,17 +1537,24 @@ async function loadPrimaryArchiveBytes(bytes: Uint8Array, sourceName: string): P
     state.selectedActionId = model.actionTimeline[model.actionTimeline.length - 1]?.actId ?? null;
     state.selectedRequestId = model.waterfall[model.waterfall.length - 1]?.reqId ?? null;
     state.playheadMono = model.maxMono;
+    state.evidenceItem = model.triage.primary ?? model.triage.recent;
+    state.pinnedEventId = null;
+    state.mediaMessage = "";
+    state.firstMediaMono = null;
+    if (model.triage.primary) {
+      selectEvidenceEvent(model.triage.primary.eventId);
+    }
+    renderEvidence();
 
     refreshCompareSummary();
 
     await renderAll({ forcePanels: true, forceScreenshot: true });
-    showQuickTriagePanel(model, sourceName);
-    const feedbackKey = hasPlaybackEvents(model.events)
+
+    const feedbackKey = model.hasPlayback
       ? "feedbackArchiveLoaded"
       : "feedbackArchiveLoadedWithoutPlayback";
     setFeedback(i18n.t(feedbackKey, { sourceName }));
   } catch (error) {
-    hideQuickTriagePanel();
     setFeedback(
       i18n.t("feedbackArchiveLoadFailed", {
         sourceName,
@@ -1631,68 +1605,94 @@ function refreshCompareSummary(): void {
   state.compareSummary = null;
 }
 
-function showQuickTriagePanel(model: ArchiveModel, archiveName: string): void {
-  const player = state.player;
-
-  if (!player) {
-    return;
-  }
-
-  const triage = model.triage;
-  const origin = player.archive.manifest.site.origin;
-  refs.preflightMeta.textContent = `${archiveName} • ${formatMono(model.durationMono)} • ${origin}`;
-  refs.preflightErrors.textContent = String(model.totals.errors);
-  refs.preflightFailedRequests.textContent = String(triage.failedRequests);
-  refs.preflightSlowRequests.textContent = String(triage.slowRequests);
-  refs.preflightShots.textContent = String(model.screenshots.length);
-  refs.preflightActions.textContent = String(model.totals.actionSpans);
-  refs.preflightJumpError.disabled = !triage.firstError;
-  refs.preflightJumpSlowest.disabled = !triage.slowestRequest;
-  refs.preflightPanel.hidden = false;
-
-  if (state.preflightDismissTimer !== null) {
-    window.clearTimeout(state.preflightDismissTimer);
-    state.preflightDismissTimer = null;
-  }
-
-  state.preflightDismissTimer = window.setTimeout(() => {
-    state.preflightDismissTimer = null;
-    refs.preflightPanel.hidden = true;
-  }, state.quickTriageAutoDismissMs);
-}
-
-function hideQuickTriagePanel(): void {
-  if (state.preflightDismissTimer !== null) {
-    window.clearTimeout(state.preflightDismissTimer);
-    state.preflightDismissTimer = null;
-  }
-
-  refs.preflightPanel.hidden = true;
-}
-
-function readQuickTriageAutoDismissMs(): number {
-  const savedSeconds = readStoredNumber(QUICK_TRIAGE_AUTO_DISMISS_SECONDS_STORAGE_KEY);
-  const normalizedSeconds = normalizeQuickTriageAutoDismissSeconds(savedSeconds);
-  return normalizedSeconds * 1_000;
-}
-
-function normalizeQuickTriageAutoDismissSeconds(value: number | null | undefined): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return QUICK_TRIAGE_AUTO_DISMISS_DEFAULT_SECONDS;
-  }
-
-  return clamp(
-    Math.round(value),
-    QUICK_TRIAGE_AUTO_DISMISS_MIN_SECONDS,
-    QUICK_TRIAGE_AUTO_DISMISS_MAX_SECONDS
+function renderEvidence(): void {
+  const model = state.model;
+  refs.evidenceStage.hidden = !model;
+  if (!model) return;
+  evidenceRoot.render(
+    createElement(EvidenceStage, {
+      messages: i18n.messages,
+      triage: model.triage,
+      eventById: model.eventById,
+      minMono: model.minMono,
+      hasPlayback: model.hasPlayback,
+      item: state.evidenceItem,
+      selectedId: state.pinnedEventId,
+      mediaMessage: state.mediaMessage,
+      firstMedia:
+        state.firstMediaMono === null
+          ? null
+          : () => {
+              pausePlayback();
+              if (state.firstMediaMono !== null)
+                setPlayhead(state.firstMediaMono, { forcePanels: true });
+            },
+      onSelect: (item) => {
+        state.evidenceItem = item;
+        focusEvidence(item.eventId);
+      },
+      onFocus: focusEvidence,
+      onReveal: revealEvidence,
+      onCopy: copyBugReportFromQuickTriage,
+      onSlowest: jumpToSlowestRequest
+    })
   );
 }
 
-function setQuickTriageAutoDismissSeconds(value: number): void {
-  const normalizedSeconds = normalizeQuickTriageAutoDismissSeconds(value);
-  state.quickTriageAutoDismissMs = normalizedSeconds * 1_000;
-  refs.quickTriageDismissSeconds.value = String(normalizedSeconds);
-  writeStoredNumber(QUICK_TRIAGE_AUTO_DISMISS_SECONDS_STORAGE_KEY, normalizedSeconds);
+function selectEvidenceEvent(id: string): void {
+  const event = state.model?.eventById.get(id);
+  if (!event || !state.evidenceItem) return;
+  state.pinnedEventId = id;
+  state.selectedEventId = id;
+  state.selectedActionId = state.evidenceItem.actId;
+  state.selectedRequestId = id === state.evidenceItem.triggerId ? null : state.evidenceItem.reqId;
+  state.activePanel = "details";
+  state.playheadMono = event.mono;
+}
+
+function focusEvidence(id: string): void {
+  pausePlayback();
+  selectEvidenceEvent(id);
+  setPlayhead(state.playheadMono, { forcePanels: true, keepEvidence: true });
+  renderEvidence();
+}
+
+function releaseEvidence(): void {
+  if (!state.pinnedEventId) return;
+  state.pinnedEventId = null;
+  renderEvidence();
+}
+
+function revealEvidence(): void {
+  const id = state.pinnedEventId ?? state.evidenceItem?.eventId;
+  const model = state.model;
+  const event = id ? model?.eventById.get(id) : null;
+  if (!model || !event) return;
+  if (!matchesTypeFilter(event, state.typeFilter)) refs.typeFilter.value = state.typeFilter = "all";
+  if (!matchesScopeFilter(resolveEventScope(model, event), state.scopeFilter))
+    refs.scopeFilter.value = state.scopeFilter = "all";
+  const index = model.events.indexOf(event);
+  if (state.textFilter && !model.eventSearchText[index]?.includes(state.textFilter.toLowerCase()))
+    refs.textFilter.value = state.textFilter = "";
+  focusEvidence(event.id);
+  const row = state.timelineRows.indexOf(event);
+  if (row >= 0 && state.timelineRows.length > TIMELINE_VIRTUALIZE_AFTER) {
+    refs.timelineList.scrollTop = row * TIMELINE_ROW_HEIGHT;
+    renderTimelineWindow();
+  }
+  const button = refs.timelineList.querySelector<HTMLButtonElement>(
+    `button[data-event-id="${CSS.escape(event.id)}"]`
+  );
+  button?.focus();
+  button?.scrollIntoView({ block: "nearest" });
+}
+
+function setEvidenceMedia(message: string, firstMedia: number | null, showFrame: boolean): void {
+  refs.previewWrap.hidden = !showFrame;
+  if (message === state.mediaMessage && firstMedia === state.firstMediaMono) return;
+  state.mediaMessage = message;
+  state.firstMediaMono = firstMedia;
+  renderEvidence();
 }
 
 async function copyBugReportFromQuickTriage(): Promise<void> {
@@ -2304,6 +2304,7 @@ function setPlayhead(nextMono: number, options: SetPlayheadOptions = {}): void {
     return;
   }
 
+  if (!options.keepEvidence) releaseEvidence();
   state.playheadMono = clamped;
   renderPlaybackChrome();
 
@@ -3018,6 +3019,11 @@ function jumpToFirstError(): void {
     return;
   }
 
+  if (model.triage.primary) {
+    state.evidenceItem = model.triage.primary;
+    focusEvidence(model.triage.primary.eventId);
+    return;
+  }
   const firstError = model.triage.firstError;
 
   if (!firstError) {
@@ -3141,9 +3147,9 @@ function renderSummary(): void {
         })
       )}</div>
       <button class="summary-jump-btn" type="button" data-summary-jump="first-error" ${
-        triage.firstError ? "" : "disabled"
+        triage.primary || triage.firstError ? "" : "disabled"
       }>
-        ${escapeHtml(i18n.messages.preflightJumpFirstError)}
+        ${escapeHtml(triage.primary ? i18n.messages.evidencePriority : i18n.messages.preflightJumpFirstError)}
       </button>
       <button class="summary-jump-btn" type="button" data-summary-jump="slowest-request" ${
         triage.slowestRequest ? "" : "disabled"
@@ -3451,17 +3457,29 @@ function renderTimeline(): void {
 
   if (filtered.length === 0) {
     state.timelineRows = [];
-    state.selectedEventId = null;
+    if (!state.pinnedEventId) state.selectedEventId = null;
     refs.timelineList.innerHTML = `<li class="empty">${escapeHtml(i18n.messages.timelineEmpty)}</li>`;
     return;
   }
 
-  if (!state.selectedEventId || !filtered.some((event) => event.id === state.selectedEventId)) {
+  if (
+    !state.pinnedEventId &&
+    (!state.selectedEventId || !filtered.some((event) => event.id === state.selectedEventId))
+  ) {
     state.selectedEventId = filtered[filtered.length - 1]?.id ?? null;
   }
 
   state.timelineRows =
     filtered.length > MAX_TIMELINE_ROWS ? filtered.slice(-MAX_TIMELINE_ROWS) : filtered;
+  const pinned = state.pinnedEventId ? model.eventById.get(state.pinnedEventId) : undefined;
+  if (
+    pinned &&
+    filtered.length > MAX_TIMELINE_ROWS &&
+    filtered.includes(pinned) &&
+    !state.timelineRows.includes(pinned)
+  ) {
+    state.timelineRows.unshift(pinned);
+  }
   renderTimelineWindow();
 }
 
@@ -3481,14 +3499,14 @@ function renderActionTimeline(): void {
   const filtered = applyActionFilters(model, visibleCount);
 
   if (filtered.length === 0) {
-    state.selectedActionId = null;
+    if (!state.pinnedEventId) state.selectedActionId = null;
     refs.actionsList.innerHTML = `<li class="empty">${escapeHtml(i18n.messages.actionsEmpty)}</li>`;
     return;
   }
 
   if (
-    !state.selectedActionId ||
-    !filtered.some((entry) => entry.actId === state.selectedActionId)
+    !state.pinnedEventId &&
+    (!state.selectedActionId || !filtered.some((entry) => entry.actId === state.selectedActionId))
   ) {
     state.selectedActionId = filtered[filtered.length - 1]?.actId ?? null;
   }
@@ -3812,11 +3830,22 @@ function renderWaterfall(): void {
     locale
   );
   const renderedEntries = sortedEntries.slice(0, MAX_WATERFALL_ROWS);
+  const pinnedRequest =
+    state.pinnedEventId && state.selectedRequestId
+      ? model.waterfallByReqId.get(state.selectedRequestId)
+      : null;
+  if (
+    pinnedRequest &&
+    pinnedRequest.startMono <= state.playheadMono &&
+    !renderedEntries.includes(pinnedRequest)
+  ) {
+    renderedEntries.push(pinnedRequest);
+  }
 
   renderNetworkSummary(model, visibleEntries, filteredEntries, renderedEntries);
 
   if (renderedEntries.length === 0) {
-    state.selectedRequestId = null;
+    if (!state.pinnedEventId) state.selectedRequestId = null;
     refs.waterfallBody.innerHTML = "";
     refs.requestDetails.textContent = filteredEntries.length
       ? i18n.messages.requestWindowEmpty
@@ -3828,8 +3857,9 @@ function renderWaterfall(): void {
   }
 
   if (
-    !state.selectedRequestId ||
-    !sortedEntries.some((entry) => entry.reqId === state.selectedRequestId)
+    !state.pinnedEventId &&
+    (!state.selectedRequestId ||
+      !sortedEntries.some((entry) => entry.reqId === state.selectedRequestId))
   ) {
     state.selectedRequestId = renderedEntries[0]?.reqId ?? null;
   }
@@ -4118,13 +4148,15 @@ async function syncStageMediaForPlayhead(forceReload: boolean): Promise<void> {
 
   const recording = resolveScreenRecordingForMono(model.screenRecordings, state.playheadMono);
 
-  if (recording) {
+  const recordingError = recording ? state.brokenRecordings.get(recording.recordingId) : undefined;
+  if (recording && !recordingError) {
+    setEvidenceMedia("", null, true);
     await syncScreenRecordingForPlayhead(recording, forceReload);
     return;
   }
 
   clearScreenRecordingElement();
-  await syncScreenshotForPlayhead(forceReload);
+  await syncScreenshotForPlayhead(forceReload, recordingError);
 }
 
 async function syncScreenRecordingForPlayhead(
@@ -4147,17 +4179,15 @@ async function syncScreenRecordingForPlayhead(
     refs.stagePlaceholder.textContent = i18n.messages.screenRecordingLoading;
 
     const token = ++state.recordingLoadToken;
-    const url = await getScreenRecordingUrl(recording);
+    const url = await getScreenRecordingUrl(recording).catch(() => null);
 
     if (token !== state.recordingLoadToken || state.recordingId !== recording.recordingId) {
       return;
     }
 
     if (!url) {
-      clearScreenRecordingView(
-        i18n.t("screenRecordingMissingBlob", {
-          recordingId: recording.recordingId
-        })
+      failStageRecording(
+        i18n.t("screenRecordingMissingBlob", { recordingId: recording.recordingId })
       );
       return;
     }
@@ -4176,7 +4206,10 @@ async function syncScreenRecordingForPlayhead(
   updateStagePlaceholder();
 }
 
-async function syncScreenshotForPlayhead(forceReload: boolean): Promise<void> {
+async function syncScreenshotForPlayhead(
+  forceReload: boolean,
+  recordingError?: string
+): Promise<void> {
   const model = state.model;
   const player = state.player;
 
@@ -4188,10 +4221,28 @@ async function syncScreenshotForPlayhead(forceReload: boolean): Promise<void> {
   const shot = resolveShotForMono(model.screenshots, state.playheadMono);
 
   if (!shot) {
-    clearScreenshotView(i18n.messages.screenshotBeforePlayhead);
+    const starts = [model.screenshots[0]?.mono, model.screenRecordings[0]?.startMono].filter(
+      (time): time is number => time !== undefined
+    );
+    const first = starts.length ? Math.min(...starts) : null;
+    const future = first !== null && first > state.playheadMono ? first : null;
+    const message =
+      recordingError ??
+      (future !== null
+        ? i18n.messages.evidenceLaterMedia
+        : first === null
+          ? describeAbsentMedia(player.archive.privacyManifest, i18n.messages)
+          : i18n.messages.screenshotBeforePlayhead);
+    setEvidenceMedia(message, future, false);
+    clearScreenshotView(message);
     return;
   }
-
+  const shotError = state.brokenScreenshots.get(shot.shotId);
+  if (shotError) {
+    setEvidenceMedia([recordingError, shotError].filter(Boolean).join(" "), null, false);
+    return;
+  }
+  setEvidenceMedia(recordingError ?? "", null, true);
   const shotChanged = forceReload || state.screenshotShotId !== shot.shotId;
   state.screenshotContext = shot.context;
 
@@ -4202,14 +4253,14 @@ async function syncScreenshotForPlayhead(forceReload: boolean): Promise<void> {
     refs.stagePlaceholder.textContent = i18n.messages.screenshotLoading;
 
     const token = ++state.screenshotLoadToken;
-    const url = await getScreenshotUrlByShotId(shot.shotId);
+    const url = await getScreenshotUrlByShotId(shot.shotId).catch(() => null);
 
     if (token !== state.screenshotLoadToken || state.screenshotShotId !== shot.shotId) {
       return;
     }
 
     if (!url) {
-      clearScreenshotView(i18n.t("screenshotMissingBlob", { shotId: shot.shotId }));
+      failStageScreenshot(i18n.t("screenshotMissingBlob", { shotId: shot.shotId }));
       return;
     }
 
@@ -4388,6 +4439,18 @@ function clearScreenRecordingElement(): void {
   updateStagePlaceholder();
 }
 
+function failStageScreenshot(message: string): void {
+  if (state.screenshotShotId) state.brokenScreenshots.set(state.screenshotShotId, message);
+  clearScreenshotView(message);
+  setEvidenceMedia(message, null, false);
+}
+
+function failStageRecording(message: string): void {
+  if (state.recordingId) state.brokenRecordings.set(state.recordingId, message);
+  clearScreenRecordingElement();
+  void syncScreenshotForPlayhead(false, message);
+}
+
 function clearScreenRecordingView(message: string): void {
   clearScreenRecordingElement();
   refs.filmstripMeta.textContent = message;
@@ -4424,6 +4487,8 @@ function updateStagePlaceholder(): void {
 }
 
 function resetScreenshotResources(): void {
+  state.brokenScreenshots.clear();
+  state.brokenRecordings.clear();
   state.screenshotLoadToken += 1;
   resetScreenRecordingResources();
   hideProgressHover();
@@ -4862,6 +4927,7 @@ function buildArchiveModel(player: WebBlackboxPlayer): ArchiveModel {
   const progressMarkers = buildProgressMarkers(events, minMono, maxMono);
 
   return {
+    hasPlayback: hasPlaybackEvents(events),
     triage: buildSessionTriage(events, waterfall, TRIAGE_SLOW_REQUEST_MS),
     rawMonoByEventId: timeNormalization.rawMonoByEventId,
     events,
@@ -5335,7 +5401,7 @@ async function getScreenshotUrlByShotId(shotId: string): Promise<string | null> 
 
   const blob = await player.getBlob(shotId);
 
-  if (!blob) {
+  if (!blob || state.player !== player) {
     return null;
   }
 
@@ -5374,7 +5440,7 @@ async function getScreenRecordingUrl(recording: ScreenRecordingRecord): Promise<
   for (const chunkHash of recording.chunks) {
     const blob = await player.getBlob(chunkHash);
 
-    if (!blob) {
+    if (!blob || state.player !== player) {
       return null;
     }
 
