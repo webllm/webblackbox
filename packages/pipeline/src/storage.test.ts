@@ -241,6 +241,24 @@ describe("storage", () => {
     await storage.deleteSession(sid, [hash, "b".repeat(64)]);
   });
 
+  it("keeps concurrent owners across database connections and repeated deletions", async () => {
+    const name = createDbName(),
+      a = new IndexedDbPipelineStorage(name),
+      b = new IndexedDbPipelineStorage(name);
+    const blob = createBlob("e".repeat(64), new Uint8Array([1]));
+    await Promise.all([a.putSession(SESSION_A), b.putSession(SESSION_B)]);
+    await Promise.all([
+      a.putBlob(blob, SESSION_A.sid),
+      b.putBlob(blob, SESSION_B.sid),
+      b.putBlob(blob, SESSION_B.sid)
+    ]);
+    expect((await a.getBlob(blob.hash))?.refCount).toBe(2);
+    await Promise.all([a.deleteSession(SESSION_A.sid), b.deleteSession(SESSION_A.sid)]);
+    expect((await b.getBlob(blob.hash))?.refCount).toBe(1);
+    await b.deleteSession(SESSION_B.sid);
+    expect(await a.getBlob(blob.hash)).toBeUndefined();
+  });
+
   it("removes sid-tracked blob refs on indexeddb deleteSession without explicit blobHashes", async () => {
     const storage = new IndexedDbPipelineStorage(createDbName());
     const sharedHash = "d".repeat(64);

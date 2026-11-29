@@ -528,46 +528,31 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
   public async putBlob(blob: StoredBlob, sidHint?: string): Promise<void> {
     const trackingSid = normalizeTrackingSid(sidHint);
 
-    if (trackingSid && (await this.hasTrackedBlobHashForSession(trackingSid, blob.hash))) {
-      return;
-    }
-
-    const existing = await this.getBlob(blob.hash);
-
-    if (existing) {
-      await this.put<BlobRow>(
-        "blobs",
-        {
-          key: blob.hash,
-          value: {
-            ...existing,
-            refCount: existing.refCount + 1
-          }
-        },
-        {
-          allowQuotaRecovery: false
-        }
-      );
-      if (trackingSid) {
-        await this.trackBlobHashForSession(trackingSid, blob.hash);
-      }
-      return;
-    }
-
-    await this.put<BlobRow>(
-      "blobs",
-      {
-        key: blob.hash,
-        value: blob
-      },
-      {
-        allowQuotaRecovery: true,
-        protectedSid: sidHint
-      }
+    const db = await this.db();
+    await this.withQuotaRecovery(
+      () =>
+        runTransaction(
+          db,
+          "blobs",
+          "readwrite",
+          async (store) => {
+            const refs = store.transaction.objectStore("blobRefs");
+            if (trackingSid && SHA256_HEX_PATTERN.test(blob.hash)) {
+              const row = await requestToPromise<BlobRefsRow | undefined>(refs.get(trackingSid));
+              if (row?.value.includes(blob.hash)) return;
+              refs.put({ key: trackingSid, value: [...(row?.value ?? []), blob.hash] });
+            }
+            const row = await requestToPromise<BlobRow | undefined>(store.get(blob.hash));
+            store.put({
+              key: blob.hash,
+              value: row ? { ...row.value, refCount: row.value.refCount + 1 } : blob
+            });
+          },
+          ["blobRefs"]
+        ),
+      true,
+      trackingSid ?? undefined
     );
-    if (trackingSid) {
-      await this.trackBlobHashForSession(trackingSid, blob.hash);
-    }
   }
 
   public async getBlob(hash: string): Promise<StoredBlob | undefined> {
@@ -619,25 +604,58 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
   }
 
   public async deleteSession(sid: string, blobHashes: string[] = []): Promise<void> {
-    const trackedBlobHashes = await this.getTrackedBlobHashes(sid);
-    const mergedBlobHashes = mergeBlobHashes(blobHashes, trackedBlobHashes);
     const db = await this.db();
-
-    await runTransaction(db, "sessions", "readwrite", (store) => {
-      return requestToPromise(store.delete(sid));
-    });
-    await runTransaction(db, "indexes", "readwrite", (store) => {
-      return requestToPromise(store.delete(sid));
-    });
-    await runTransaction(db, "integrity", "readwrite", (store) => {
-      return requestToPromise(store.delete(sid));
-    });
-    await this.deleteChunksBySid(sid);
-    await this.deleteTrackedBlobHashes(sid);
-
-    for (const hash of mergedBlobHashes) {
-      await this.decrementOrDeleteBlob(hash);
-    }
+    await runTransaction(
+      db,
+      "sessions",
+      "readwrite",
+      async (sessions) => {
+        const tx = sessions.transaction;
+        const refs = tx.objectStore("blobRefs");
+        const blobs = tx.objectStore("blobs");
+        const owner = await requestToPromise<BlobRefsRow | undefined>(refs.get(sid));
+        const session = await requestToPromise(sessions.getKey(sid));
+        if (!owner && session === undefined) return;
+        const chunks = tx.objectStore("chunks");
+        let legacyHashes = blobHashes;
+        if (chunks.indexNames.contains(CHUNKS_BY_SID_SEQ_INDEX)) {
+          const index = chunks.index(CHUNKS_BY_SID_SEQ_INDEX);
+          const range = IDBKeyRange.bound([sid, 0], [sid, Number.MAX_SAFE_INTEGER]);
+          if (!owner && !legacyHashes.length) {
+            const rows = await requestToPromise<ChunkRow[]>(index.getAll(range));
+            legacyHashes = [...collectBlobHashesFromChunks(rows.map((row) => row.value))];
+          }
+          await deleteByCursor(index.openCursor(range));
+        } else {
+          const rows = (await requestToPromise<ChunkRow[]>(chunks.getAll())).filter(
+            (row) => row.value.sid === sid
+          );
+          if (!owner && !legacyHashes.length)
+            legacyHashes = [...collectBlobHashesFromChunks(rows.map((row) => row.value))];
+          for (const row of rows) chunks.delete(row.key);
+        }
+        refs.delete(sid);
+        const hashes = mergeBlobHashes(legacyHashes, owner?.value ?? []);
+        if (hashes.length) {
+          // Older releases could undercount simultaneous owners. Preserve every surviving owner.
+          const remaining = new Map<string, number>();
+          for (const row of await requestToPromise<BlobRefsRow[]>(refs.getAll())) {
+            for (const hash of row.value) remaining.set(hash, (remaining.get(hash) ?? 0) + 1);
+          }
+          for (const hash of hashes) {
+            const row = await requestToPromise<BlobRow | undefined>(blobs.get(hash));
+            if (!row) continue;
+            const refCount = Math.max(row.value.refCount - 1, remaining.get(hash) ?? 0);
+            if (refCount > 0) blobs.put({ ...row, value: { ...row.value, refCount } });
+            else blobs.delete(hash);
+          }
+        }
+        tx.objectStore("indexes").delete(sid);
+        tx.objectStore("integrity").delete(sid);
+        sessions.delete(sid);
+      },
+      ["chunks", "indexes", "integrity", "blobRefs", "blobs"]
+    );
   }
 
   private chunkKey(sid: string, chunkId: string): string {
@@ -660,30 +678,34 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
       protectedSid?: string;
     } = {}
   ): Promise<void> {
-    const allowQuotaRecovery = options.allowQuotaRecovery === true;
-    const recoveryAttempts = allowQuotaRecovery ? MAX_QUOTA_RECOVERY_ATTEMPTS : 0;
-    let attempt = 0;
-
-    while (true) {
-      const db = await this.db();
-
-      try {
-        await runTransaction(db, storeName, "readwrite", (store) => {
+    const db = await this.db();
+    await this.withQuotaRecovery(
+      () =>
+        runTransaction(db, storeName, "readwrite", (store) => {
           store.put(value);
-        });
+        }),
+      options.allowQuotaRecovery === true,
+      options.protectedSid
+    );
+  }
+
+  private async withQuotaRecovery(
+    write: () => Promise<void>,
+    allowRecovery: boolean,
+    protectedSid?: string
+  ): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await write();
         return;
       } catch (error) {
-        if (!isQuotaExceededError(error) || attempt >= recoveryAttempts) {
+        if (
+          !allowRecovery ||
+          !isQuotaExceededError(error) ||
+          attempt >= MAX_QUOTA_RECOVERY_ATTEMPTS ||
+          !(await this.recoverQuotaPressure(protectedSid))
+        )
           throw error;
-        }
-
-        attempt += 1;
-
-        const recovered = await this.recoverQuotaPressure(options.protectedSid);
-
-        if (!recovered) {
-          throw error;
-        }
       }
     }
   }
@@ -745,13 +767,8 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
       return null;
     }
 
-    await this.deleteSessionWithBlobCleanup(oldest.sid);
+    await this.deleteSession(oldest.sid);
     return oldest.sid;
-  }
-
-  private async deleteSessionWithBlobCleanup(sid: string): Promise<void> {
-    const blobHashes = await this.resolveBlobHashesForSession(sid);
-    await this.deleteSession(sid, blobHashes);
   }
 
   private open(): Promise<IDBDatabase> {
@@ -794,111 +811,6 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
         reject(request.error ?? new Error("Failed to open IndexedDB"));
       };
     });
-  }
-
-  private async deleteChunksBySid(sid: string): Promise<void> {
-    const db = await this.db();
-
-    await runTransaction(db, "chunks", "readwrite", (store) => {
-      if (store.indexNames.contains(CHUNKS_BY_SID_SEQ_INDEX)) {
-        const index = store.index(CHUNKS_BY_SID_SEQ_INDEX);
-        const range = IDBKeyRange.bound([sid, 0], [sid, Number.MAX_SAFE_INTEGER]);
-        return deleteByCursor(index.openCursor(range));
-      }
-
-      return requestToPromise<ChunkRow[]>(store.getAll()).then(async (rows) => {
-        for (const row of rows) {
-          if (row.value.sid !== sid) {
-            continue;
-          }
-
-          await requestToPromise(store.delete(row.key));
-        }
-      });
-    });
-  }
-
-  private async resolveBlobHashesForSession(sid: string): Promise<string[]> {
-    const tracked = await this.getTrackedBlobHashes(sid);
-
-    if (tracked.length > 0) {
-      return tracked;
-    }
-
-    const chunks = await this.listChunks(sid);
-    return [...collectBlobHashesFromChunks(chunks)];
-  }
-
-  private async trackBlobHashForSession(sid: string, hash: string): Promise<void> {
-    if (!SHA256_HEX_PATTERN.test(hash)) {
-      return;
-    }
-
-    const existing = await this.get<BlobRefsRow>("blobRefs", sid);
-    const next = mergeBlobHashes(existing?.value ?? [], [hash]);
-
-    await this.put<BlobRefsRow>(
-      "blobRefs",
-      {
-        key: sid,
-        value: next
-      },
-      {
-        allowQuotaRecovery: true,
-        protectedSid: sid
-      }
-    );
-  }
-
-  private async getTrackedBlobHashes(sid: string): Promise<string[]> {
-    const row = await this.get<BlobRefsRow>("blobRefs", sid);
-    return normalizeBlobHashes(row?.value ?? []);
-  }
-
-  private async hasTrackedBlobHashForSession(sid: string, hash: string): Promise<boolean> {
-    if (!SHA256_HEX_PATTERN.test(hash)) {
-      return false;
-    }
-
-    const tracked = await this.getTrackedBlobHashes(sid);
-    return tracked.includes(hash);
-  }
-
-  private async deleteTrackedBlobHashes(sid: string): Promise<void> {
-    const db = await this.db();
-    await runTransaction(db, "blobRefs", "readwrite", (store) => {
-      return requestToPromise(store.delete(sid));
-    });
-  }
-
-  private async decrementOrDeleteBlob(hash: string): Promise<void> {
-    const existing = await this.getBlob(hash);
-
-    if (!existing) {
-      return;
-    }
-
-    if (existing.refCount <= 1) {
-      const db = await this.db();
-      await runTransaction(db, "blobs", "readwrite", (store) => {
-        return requestToPromise(store.delete(hash));
-      });
-      return;
-    }
-
-    await this.put<BlobRow>(
-      "blobs",
-      {
-        key: hash,
-        value: {
-          ...existing,
-          refCount: existing.refCount - 1
-        }
-      },
-      {
-        allowQuotaRecovery: false
-      }
-    );
   }
 }
 
@@ -1073,13 +985,12 @@ async function runTransaction<TResult>(
   db: IDBDatabase,
   storeName: string,
   mode: IDBTransactionMode,
-  handler: (store: IDBObjectStore) => TResult | Promise<TResult>
+  handler: (store: IDBObjectStore) => TResult | Promise<TResult>,
+  additionalStores: string[] = []
 ): Promise<TResult> {
-  const transaction = db.transaction(storeName, mode);
+  const transaction = db.transaction([storeName, ...additionalStores], mode);
   const store = transaction.objectStore(storeName);
-  const result = await handler(store);
-
-  await new Promise<void>((resolve, reject) => {
+  const completed = new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onerror = () =>
       reject(transaction.error ?? new Error("IndexedDB transaction failed"));
@@ -1087,7 +998,18 @@ async function runTransaction<TResult>(
       reject(transaction.error ?? new Error("IndexedDB transaction aborted"));
   });
 
-  return result;
+  try {
+    const [result] = await Promise.all([Promise.resolve().then(() => handler(store)), completed]);
+    return result;
+  } catch (error) {
+    try {
+      transaction.abort();
+    } catch {
+      /* The transaction may already have aborted. */
+    }
+    await completed.catch(() => undefined);
+    throw error;
+  }
 }
 
 function requestToPromise<TResult>(request: IDBRequest<TResult>): Promise<TResult> {
