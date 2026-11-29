@@ -435,6 +435,16 @@ export function PlayerShell({ locale = "en" }: PlayerShellProps = {}): React.JSX
 
           <Card className="details-card" data-log-panel-target="details">
             <h2>{messages.eventDetailsHeading}</h2>
+            <Button
+              id="return-to-evidence"
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-controls="evidence-stage"
+              hidden
+            >
+              {messages.evidenceReturn}
+            </Button>
             <pre id="event-details" className="code"></pre>
           </Card>
 

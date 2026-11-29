@@ -1434,6 +1434,10 @@ input[type="file"],
   min-height: 0;
 }
 
+#return-to-evidence {
+  display: none;
+}
+
 .event-list,
 .signal-list {
   margin: 0;
@@ -2477,6 +2481,11 @@ input[type="file"],
   }
   .evidence-chain button,
   .evidence-links button {
+    min-height: 32px;
+  }
+  #return-to-evidence {
+    display: inline-flex;
+    align-self: flex-start;
     min-height: 32px;
   }
 

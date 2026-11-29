@@ -74,6 +74,7 @@ type PlayerMessages = {
   evidenceMissingStatus: string;
   evidencePending: string;
   evidenceReveal: string;
+  evidenceReturn: string;
   evidenceOutsideRecording: string;
   evidencePinnedRequest: string;
   evidenceFirstMedia: string;
@@ -393,6 +394,7 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     evidenceMissingStatus: "Response status not recorded",
     evidencePending: "Outcome not recorded",
     evidenceReveal: "Show in timeline",
+    evidenceReturn: "Back to selected evidence",
     evidenceOutsideRecording: "No visual covers this moment.",
     evidencePinnedRequest: "Selected request shown separately",
     evidenceFirstMedia: "Go to first visual",
@@ -753,6 +755,7 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     evidenceMissingStatus: "响应状态未记录",
     evidencePending: "结果未记录",
     evidenceReveal: "在时间线中显示",
+    evidenceReturn: "返回所选证据",
     evidenceOutsideRecording: "当前时间点没有可播放的画面。",
     evidencePinnedRequest: "另列当前选中的请求",
     evidenceFirstMedia: "跳到首个画面",

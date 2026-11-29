@@ -375,7 +375,7 @@ export async function verifyEvidenceWorkflows({
   ]) {
     await client.send("Emulation.setDeviceMetricsOverride", {
       width,
-      height: 800,
+      height: 667,
       deviceScaleFactor: 1,
       mobile: false
     });
@@ -393,6 +393,29 @@ export async function verifyEvidenceWorkflows({
     assert.equal(overview.visible, true);
     assert.equal(overview.overflow, false, JSON.stringify({ lang, width, overview }));
     assert.equal(overview.sample, 1);
+    assert.equal(await client.evaluate("window.scrollY"), 0);
+
+    const firstNode = '[data-evidence-event="E-00000003"]';
+    await click(firstNode);
+    await at("E-00000003");
+    assert.equal((await detail()).event.type, "user.click");
+    const isVisible = (selector) =>
+      client.evaluate(`(()=>{const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return rect.height > 0 && rect.top >= 0 && rect.top < innerHeight;})()`);
+    assert.equal(await isVisible("#event-details"), true, lang + " raw event outside the viewport");
+    assert.equal(await client.evaluate("document.activeElement.id"), "return-to-evidence");
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+    await client.send("Input.dispatchKeyEvent", { ...enter, type: "keyDown", text: "\r" });
+    await client.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+    await until(
+      'document.activeElement.dataset.evidenceEvent === "E-00000003"',
+      lang + " keyboard return did not focus the selected node"
+    );
+    assert.equal(
+      await isVisible(firstNode),
+      true,
+      lang + " returned evidence outside the viewport"
+    );
   }
   await client.evaluate(`(async()=>{
     const data=new DataTransfer();

@@ -213,6 +213,7 @@ export function EvidenceStage({
                   <button
                     type="button"
                     data-evidence-event={id}
+                    aria-controls="event-details"
                     aria-pressed={selectedId === id}
                     onClick={() => onFocus(id)}
                   >

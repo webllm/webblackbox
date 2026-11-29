@@ -556,6 +556,7 @@ const refs = {
   timelineList: getElement<HTMLUListElement>("timeline-list"),
   actionsList: getElement<HTMLUListElement>("actions-list"),
   eventDetails: getElement<HTMLElement>("event-details"),
+  returnToEvidence: getElement<HTMLButtonElement>("return-to-evidence"),
   waterfallBody: getElement<HTMLTableSectionElement>("waterfall-body"),
   requestDetails: getElement<HTMLElement>("request-details"),
   copyCurl: getElement<HTMLButtonElement>("copy-curl"),
@@ -619,6 +620,14 @@ function bindGlobalActions(): void {
   bindStageSplitter();
   bindLogGridSplitter();
   bindArchiveDropTarget();
+
+  refs.returnToEvidence.addEventListener("click", () => {
+    const selected = refs.evidenceStage.querySelector<HTMLButtonElement>(
+      'button[data-evidence-event][aria-pressed="true"]'
+    );
+    selected?.focus({ preventScroll: true });
+    selected?.scrollIntoView({ block: "center" });
+  });
 
   refs.playerLocale.addEventListener("change", () => {
     const nextLocale = refs.playerLocale.value === "zh-CN" ? "zh-CN" : "en";
@@ -1655,6 +1664,7 @@ function refreshCompareSummary(): void {
 function renderEvidence(): void {
   const model = state.model;
   refs.evidenceStage.hidden = !model;
+  refs.returnToEvidence.hidden = !state.pinnedEventId;
   if (!model) return;
   evidenceRoot.render(
     createElement(EvidenceStage, {
@@ -1678,7 +1688,14 @@ function renderEvidence(): void {
         state.evidenceItem = item;
         focusEvidence(item.eventId);
       },
-      onFocus: focusEvidence,
+      onFocus: (id) => {
+        focusEvidence(id);
+        if (refs.returnToEvidence.getClientRects().length) {
+          refs.eventDetails.scrollTo(0, 0);
+          refs.returnToEvidence.focus({ preventScroll: true });
+          refs.returnToEvidence.closest(".details-card")?.scrollIntoView({ block: "start" });
+        }
+      },
       onReveal: revealEvidence,
       onCopy: copyBugReportFromQuickTriage,
       onSlowest: jumpToSlowestRequest
