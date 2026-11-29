@@ -93,6 +93,7 @@ import {
 } from "./storage-snapshot.js";
 
 type StoredRecording = SessionMetadata & {
+  note?: string;
   recorderConfig?: typeof DEFAULT_RECORDER_CONFIG;
   eventCount?: number;
   errorCount?: number;
@@ -207,11 +208,6 @@ type ExportAuditEvent = {
   sizeBytes?: number;
   downloadId?: number;
   error?: string;
-};
-
-type SessionAnnotation = {
-  tags: string[];
-  note?: string;
 };
 
 type SessionPipelineClient = {
@@ -346,7 +342,6 @@ const chromeApi = getChromeApi();
 const sessionsByTab = new Map<number, SessionRuntime>();
 const exportingSessions = new Set<string>();
 const sessionsBySid = new Map<string, SessionRuntime>();
-const sessionAnnotations = new Map<string, SessionAnnotation>();
 const connectedPorts = new Set<PortLike>();
 let offscreenPort: PortLike | null = null;
 const pendingStopDrainAcks = new Map<
@@ -876,12 +871,7 @@ async function handleInboundMessage(
 async function deleteSessionBySid(sid: string): Promise<void> {
   const runtime = sessionsBySid.get(sid);
 
-  if (!runtime) {
-    if (sessionAnnotations.delete(sid)) {
-      await persistSessionAnnotations().catch(() => undefined);
-    }
-    return;
-  }
+  if (!runtime) return;
 
   if (!runtime.stoppedAt) {
     await stopSession(runtime.tabId);
@@ -928,7 +918,6 @@ async function startSession(
     enterprisePolicy
   );
   const performanceBudget = await loadPerformanceBudgetConfig();
-  const annotation = getSessionAnnotation(sid);
   const metadata: SessionMetadata = {
     sid,
     tabId,
@@ -936,7 +925,7 @@ async function startSession(
     mode,
     url: sanitizeUrlForPrivacy(tabMetadata.url),
     title: tabMetadata.title,
-    tags: [...annotation.tags]
+    tags: []
   };
 
   const runtime = createSessionRuntime(metadata, recorderConfig, performanceBudget);
@@ -1004,7 +993,6 @@ function createSessionRuntime(
   performanceBudget: PerformanceBudgetConfig
 ): SessionRuntime {
   const { sid, tabId, mode, startedAt } = metadata;
-  const annotation = getSessionAnnotation(sid);
   const pipeline = createOffscreenPipelineClient(sid);
   const recorderPlugins = createDefaultRecorderPlugins();
   const runtime: SessionRuntime = {
@@ -1014,8 +1002,8 @@ function createSessionRuntime(
     url: metadata.url,
     scopeOrigin: resolveUrlOrigin(metadata.url),
     title: metadata.title,
-    tags: [...annotation.tags],
-    note: annotation.note,
+    tags: [...metadata.tags],
+    note: metadata.note,
     config: recorderConfig,
     startedAt,
     stoppedAt: metadata.endedAt,
@@ -4413,7 +4401,6 @@ async function disposeStoppedSession(runtime: SessionRuntime): Promise<void> {
   await runtime.pipeline.close({ purge: true });
   await chromeApi?.alarms?.clear(EXPIRY_ALARM_PREFIX + runtime.sid);
   sessionsBySid.delete(runtime.sid);
-  if (sessionAnnotations.delete(runtime.sid)) await persistSessionAnnotations();
 
   if (sessionsByTab.size === 0) {
     await setIdleBadge();
@@ -4490,7 +4477,8 @@ function toSessionMetadata(runtime: SessionRuntime): StoredRecording {
     mode: runtime.mode,
     url: sanitizeUrlForPrivacy(runtime.url),
     title: runtime.title,
-    tags: [...runtime.tags]
+    tags: [...runtime.tags],
+    note: runtime.note
   };
 }
 
@@ -4848,84 +4836,17 @@ async function updateSessionAnnotation(
   tagsInput: unknown,
   noteInput: unknown
 ): Promise<void> {
-  const tags = normalizeSessionTags(tagsInput);
-  const note = normalizeSessionNote(noteInput);
   const runtime = sessionsBySid.get(sid);
-
-  if (runtime) {
-    runtime.tags = [...tags];
+  if (!runtime) return;
+  await enqueueWithResult(runtime, async () => {
+    const tags = normalizeSessionTags(tagsInput);
+    const note = normalizeSessionNote(noteInput);
+    const metadata: StoredRecording = { ...toSessionMetadata(runtime), tags, note };
+    await (await getRecordingStorage()).putSession(metadata);
+    runtime.tags = tags;
     runtime.note = note;
-  }
-
-  sessionAnnotations.set(sid, {
-    tags: [...tags],
-    note
   });
-
-  await persistSessionAnnotations().catch(() => undefined);
   pushSessionList();
-}
-
-function getSessionAnnotation(sid: string): SessionAnnotation {
-  const annotation = sessionAnnotations.get(sid);
-
-  if (!annotation) {
-    return {
-      tags: []
-    };
-  }
-
-  return {
-    tags: [...annotation.tags],
-    note: annotation.note
-  };
-}
-
-async function loadSessionAnnotations(): Promise<void> {
-  sessionAnnotations.clear();
-
-  if (!chromeApi?.storage?.local?.get) {
-    return;
-  }
-
-  const values = await chromeApi.storage.local
-    .get(SESSION_ANNOTATIONS_STORAGE_KEY)
-    .catch(() => undefined);
-  const raw = asRecord(values?.[SESSION_ANNOTATIONS_STORAGE_KEY]);
-
-  if (!raw) {
-    return;
-  }
-
-  for (const [sid, payload] of Object.entries(raw)) {
-    const row = asRecord(payload);
-    const tags = normalizeSessionTags(row?.tags);
-    const note = normalizeSessionNote(row?.note);
-
-    sessionAnnotations.set(sid, {
-      tags,
-      note
-    });
-  }
-}
-
-async function persistSessionAnnotations(): Promise<void> {
-  if (!chromeApi?.storage?.local?.set) {
-    return;
-  }
-
-  const serialized: Record<string, SessionAnnotation> = {};
-
-  for (const [sid, annotation] of sessionAnnotations.entries()) {
-    serialized[sid] = {
-      tags: [...annotation.tags],
-      note: annotation.note
-    };
-  }
-
-  await chromeApi.storage.local.set({
-    [SESSION_ANNOTATIONS_STORAGE_KEY]: serialized
-  });
 }
 
 function normalizeSessionTags(input: unknown): string[] {
@@ -5014,7 +4935,8 @@ function redactOperationalMessage(message: string): string {
 }
 
 async function restoreRuntimeState(): Promise<void> {
-  await loadSessionAnnotations();
+  const legacyValues = await chromeApi?.storage?.local.get(SESSION_ANNOTATIONS_STORAGE_KEY);
+  const annotations = asRecord(legacyValues?.[SESSION_ANNOTATIONS_STORAGE_KEY]);
   const storage = await getRecordingStorage();
   for (const session of (await storage.listSessions()) as StoredRecording[]) {
     const config =
@@ -5027,6 +4949,11 @@ async function restoreRuntimeState(): Promise<void> {
           startedAt: session.startedAt
         }
       );
+    const annotation = asRecord(annotations?.[session.sid]);
+    if (annotation) {
+      session.tags = normalizeSessionTags(annotation.tags);
+      session.note = normalizeSessionNote(annotation.note);
+    }
     if (!session.endedAt || session.eventCount === undefined) {
       const summary = await storage.getStoredSessionStats(session.sid);
       session.endedAt ??= Math.max(session.startedAt, summary.lastEventAt);
@@ -5034,18 +4961,22 @@ async function restoreRuntimeState(): Promise<void> {
       session.sizeBytes = summary.sizeBytes;
       session.recorderConfig = config;
       await storage.putSession(session);
+    } else if (annotation) {
+      await storage.putSession(session);
     }
     if (
       session.endedAt + (config.capturePolicy ?? DEFAULT_CAPTURE_POLICY).retention.localTtlMs <=
       Date.now()
     ) {
       await storage.deleteSession(session.sid);
-      if (sessionAnnotations.delete(session.sid)) await persistSessionAnnotations();
       continue;
     }
     const runtime = createSessionRuntime(session, config, DEFAULT_PERFORMANCE_BUDGET);
     sessionsBySid.set(runtime.sid, runtime);
     scheduleStoppedRuntimeCleanup(runtime);
+  }
+  if (annotations && Object.keys(annotations).length) {
+    await chromeApi?.storage?.local.set({ [SESSION_ANNOTATIONS_STORAGE_KEY]: {} });
   }
   pushSessionList();
 
