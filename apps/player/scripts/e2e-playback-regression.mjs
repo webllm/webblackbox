@@ -576,6 +576,14 @@ async function startPlayerServer(rootDir) {
         writeJson(response, 503, { ok: false });
         return;
       }
+      if (path.startsWith("/api/xhr/")) {
+        if (path.endsWith("/disconnect")) request.socket.destroy();
+        else if (path.endsWith("/abort") || path.endsWith("/timeout")) {
+          const timer = setTimeout(() => writeJson(response, 200, {}), 3_000);
+          response.on("close", () => clearTimeout(timer));
+        } else writeJson(response, 200, {});
+        return;
+      }
       if (path.startsWith("/fixtures/")) {
         await serveStatic(response, artifactsDir, path.slice("/fixtures/".length));
         return;

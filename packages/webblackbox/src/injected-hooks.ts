@@ -163,7 +163,7 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
     href: readCurrentPageUrl()
   });
 
-  function emit(rawType: string, payload: CapturePayload): void {
+  function emit(rawType: string, payload: CapturePayload, at?: { t: number; mono: number }): void {
     if (!captureActive) {
       return;
     }
@@ -171,8 +171,8 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
     pendingCaptureEvents.push({
       rawType,
       payload,
-      t: Date.now(),
-      mono: monotonicTime()
+      t: at?.t ?? Date.now(),
+      mono: at?.mono ?? monotonicTime()
     });
 
     if (pendingCaptureEvents.length >= EMIT_FLUSH_MAX_EVENTS) {
@@ -659,40 +659,75 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
     const xhrOpen = XMLHttpRequest.prototype.open;
     const xhrSend = XMLHttpRequest.prototype.send;
 
-    type XhrAttempt = { method: string; url?: string; listeners?: AbortController };
-    const xhrAttempts = new WeakMap<XMLHttpRequest, XhrAttempt>();
+    type XhrTerminal = (eventType: string) => void;
+    type XhrAttempt = {
+      method: string;
+      url?: string;
+      sent?: boolean;
+      snapshot?: () => XhrTerminal;
+    };
+    type XhrState = { attempt?: XhrAttempt; pending: XhrTerminal[] };
+    const xhrStates = new WeakMap<XMLHttpRequest, XhrState>();
+
+    function snapshotDone(xhr: XMLHttpRequest, state: XhrState): void {
+      const attempt = state.attempt;
+      if (xhr.readyState !== XMLHttpRequest.DONE || !attempt?.snapshot) return;
+      state.pending.push(attempt.snapshot());
+      delete attempt.snapshot;
+    }
+
+    function observeXhr(xhr: XMLHttpRequest): XhrState {
+      const existing = xhrStates.get(xhr);
+      if (existing) return existing;
+      const state: XhrState = { pending: [] };
+      xhrStates.set(xhr, state);
+      const observe = (event: Event) => {
+        snapshotDone(xhr, state);
+        // A handler can synchronously run a new request inside an older completion.
+        if (event.type !== "readystatechange") state.pending.pop()?.(event.type);
+      };
+      for (const type of ["readystatechange", "load", "error", "abort", "timeout"]) {
+        xhr.addEventListener(type, observe, true);
+      }
+      return state;
+    }
 
     XMLHttpRequest.prototype.open = function (
       method: string,
       url: string | URL,
       ...rest: [async?: boolean, username?: string | null, password?: string | null]
     ): void {
-      const previous = xhrAttempts.get(this);
-      if (captureActive) {
-        xhrAttempts.set(this, { method, url: sanitizeOptionalUrl(String(url)) });
-      } else {
-        xhrAttempts.delete(this);
-      }
+      const state = captureActive ? observeXhr(this) : xhrStates.get(this);
+      if (!state) return Reflect.apply(xhrOpen, this, [method, url, ...rest]);
+      const previous = state.attempt;
+      // A previously registered application callback can reopen before our native event listener.
+      snapshotDone(this, state);
+      const pending = state.pending.at(-1);
+      state.attempt = captureActive ? { method, url: sanitizeOptionalUrl(String(url)) } : undefined;
       try {
-        // Native open can synchronously dispatch readystatechange and run the caller's send.
         Reflect.apply(xhrOpen, this, [method, url, ...rest]);
       } catch (error) {
-        if (previous) xhrAttempts.set(this, previous);
-        else xhrAttempts.delete(this);
+        state.attempt = previous;
         throw error;
       }
-      previous?.listeners?.abort();
+      if (pending) {
+        // Some browsers suppress the terminal event if open() ran during DONE.
+        window.setTimeout(() => {
+          const index = state.pending.indexOf(pending);
+          if (index >= 0) state.pending.splice(index, 1);
+        }, 0);
+      }
     };
 
     XMLHttpRequest.prototype.send = function (
       body?: Document | XMLHttpRequestBodyInit | null
     ): void {
-      const attempt = xhrAttempts.get(this) ?? { method: "GET" };
-      if (!captureActive || attempt.listeners) return Reflect.apply(xhrSend, this, [body]);
+      if (!captureActive) return Reflect.apply(xhrSend, this, [body]);
+      const state = observeXhr(this);
+      const attempt = (state.attempt ??= { method: "GET" });
+      if (attempt.sent) return Reflect.apply(xhrSend, this, [body]);
 
-      const listeners = new AbortController();
-      attempt.listeners = listeners;
-      xhrAttempts.set(this, attempt);
+      attempt.sent = true;
       const reqId = nextRequestId("xhr");
       const startedMono = monotonicTime();
       const request = {
@@ -703,23 +738,8 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
       };
       emit("xhr", { ...request, phase: "start", postDataSize: estimateBodyLength(body) });
 
-      const finish = (event: Event) => {
-        if (this.readyState !== XMLHttpRequest.DONE) return;
-        // A successful response is readable at DONE, even if application code reopens in its handler.
-        if (event.type === "readystatechange" && this.status === 0) return;
-        listeners.abort();
-        const failure =
-          event.type === "error" || event.type === "abort" || event.type === "timeout";
-        if (failure) {
-          const message = event.type === "abort" ? "XHR aborted" : "XHR " + event.type;
-          emit("fetchError", {
-            ...request,
-            canceled: event.type === "abort" ? true : undefined,
-            duration: monotonicTime() - startedMono,
-            message,
-            errorText: message
-          });
-        }
+      attempt.snapshot = () => {
+        const at = { t: Date.now(), mono: monotonicTime() };
         const contentType = normalizeContentType(this.getResponseHeader("content-type"));
         const response = {
           ...request,
@@ -727,28 +747,46 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
           status: this.status,
           statusText: this.statusText
         };
-        emit("xhr", {
+        const end = {
           ...response,
           phase: "end",
-          ok: this.status >= 200 && this.status < 400,
+          ok: response.status >= 200 && response.status < 400,
           headers: shouldCaptureNetworkHeaders()
             ? parseXhrResponseHeaders(this.getAllResponseHeaders())
             : undefined,
           mimeType: contentType,
           encodedDataLength: parseHeaderInt(this.getResponseHeader("content-length")),
-          failed: failure,
-          duration: monotonicTime() - startedMono
-        });
-        if (!failure) void emitXhrResponseBody(response, this, contentType);
+          duration: at.mono - startedMono
+        };
+        // Responses expose their headers and body at DONE. A transport failure exposes neither.
+        if (response.status !== 0 || this.responseURL)
+          void emitXhrResponseBody(response, this, contentType);
+        if (response.status !== 0) emit("xhr", { ...end, failed: false }, at);
+        return (type) => {
+          if (response.status !== 0) return;
+          const failure = type !== "load";
+          if (failure) {
+            const message = type === "abort" ? "XHR aborted" : "XHR " + type;
+            emit(
+              "fetchError",
+              {
+                ...request,
+                canceled: type === "abort" ? true : undefined,
+                duration: end.duration,
+                message,
+                errorText: message
+              },
+              at
+            );
+          }
+          emit("xhr", { ...end, failed: failure }, at);
+        };
       };
-      for (const type of ["readystatechange", "load", "error", "abort", "timeout"]) {
-        this.addEventListener(type, finish, { capture: true, signal: listeners.signal });
-      }
       try {
         Reflect.apply(xhrSend, this, [body]);
       } catch (error) {
-        listeners.abort();
-        delete attempt.listeners;
+        delete attempt.snapshot;
+        delete attempt.sent;
         throw error;
       }
     };

@@ -183,6 +183,12 @@ export async function verifyEvidenceWorkflows({
       "Missing feedback: " + text
     );
   const selectFile = (name) => loadArchiveFile(client, resolve(dir, name + ".webblackbox"));
+  async function exportLite() {
+    const base64 = await client.evaluate(
+      `(async()=>{await sdk.flush();const {bytes}=await sdk.export({passphrase:${JSON.stringify(passphrase)},stopCapture:true});return btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(""))})()`
+    );
+    return Buffer.from(base64, "base64");
+  }
 
   let savePosts = 0;
   await client.send("Network.enable");
@@ -201,10 +207,7 @@ export async function verifyEvidenceWorkflows({
     'document.querySelector("output").textContent==="503" && window.responseCaptured',
     "Save did not receive HTTP 503"
   );
-  const base64 = await client.evaluate(
-    `(async()=>{await sdk.flush();const {bytes}=await sdk.export({passphrase:${JSON.stringify(passphrase)},stopCapture:true});return btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(""))})()`
-  );
-  const bytes = Buffer.from(base64, "base64");
+  const bytes = await exportLite();
   await writeFile(resolve(dir, "real-lite.webblackbox"), bytes);
   await writeFile(resolve(dir, "compare-lite.webblackbox"), bytes);
   const reader = await WebBlackboxPlayer.open(bytes, { passphrase });
@@ -224,6 +227,51 @@ export async function verifyEvidenceWorkflows({
   );
   assert.ok(response && start && trigger);
   assert.equal(trigger.data.target.text, undefined);
+
+  await visit(new URL("fixtures/draft.html?xhr", playerUrl).href, "window.ready === true");
+  const outcomes = await client.evaluate(`(async () => {
+    const xhr = new XMLHttpRequest();
+    let complete;
+    xhr.onload = xhr.onerror = xhr.onabort = xhr.ontimeout = (event) => complete(event.type);
+    window.addEventListener("message", ({source, data}) => {
+      if (source === window && data?.source === "webblackbox-injected" &&
+        (data.events ?? [data]).some(e => e.rawType === "xhr" && e.payload.phase === "end" && e.payload.url.endsWith("/again")))
+        window.xhrCaptured = true;
+    });
+    const outcomes = [];
+    for (const path of ["good", "disconnect", "abort", "timeout", "again"]) {
+      const finished = new Promise(resolve => { complete = resolve; });
+      xhr.open("GET", "/api/xhr/" + path);
+      xhr.timeout = path === "timeout" ? 50 : 0;
+      xhr.send();
+      if (path === "abort") xhr.abort();
+      outcomes.push(await finished);
+    }
+    return outcomes;
+  })()`);
+  assert.deepEqual(outcomes, ["load", "error", "abort", "timeout", "load"]);
+  await until("window.xhrCaptured", "Final XHR did not reach the Lite recorder");
+  const xhrReader = await WebBlackboxPlayer.open(await exportLite(), { passphrase });
+  const rows = xhrReader.getNetworkWaterfall();
+  assert.equal(new Set(rows.map((r) => r.reqId)).size, 5);
+  assert.deepEqual(
+    rows.map((r) => [r.url, r.status, r.failed]),
+    [
+      ["/api/xhr/good", 200, false],
+      ["/api/xhr/disconnect", 0, true],
+      ["/api/xhr/abort", 0, true],
+      ["/api/xhr/timeout", 0, true],
+      ["/api/xhr/again", 200, false]
+    ]
+  );
+  const failedEvents = xhrReader.events.filter((e) => e.type === "network.failed");
+  assert.equal(failedEvents.length, 3);
+  for (const row of rows.filter((r) => r.failed)) {
+    const failure = failedEvents.find((e) => e.ref?.req === row.reqId);
+    assert.equal(failure?.data.url, row.url);
+    assert.equal(failure.data.canceled === true, row.url.endsWith("/abort"));
+  }
+  assert.ok(rows[1].endMono <= rows[2].startMono, "The disconnect happened before the next open");
 
   await visit(page + "?lang=zh-CN", 'document.getElementById("open-save-example")');
   await selectFile("real-lite");
