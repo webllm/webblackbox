@@ -13,7 +13,8 @@
     "serve": "npx -y http-server ./ -p 4177",
     "lint": "eslint src --ext .ts,.tsx",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "example:generate": "node scripts/generate-save-example.mjs"
   },
   "dependencies": {
     "@webblackbox/player-sdk": "workspace:*",
@@ -30,7 +31,9 @@
     "@testing-library/user-event": "^14.6.1",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "@webblackbox/pipeline": "workspace:*",
+    "jsdom": "^26.1.0",
     "jszip": "^3.10.1",
-    "jsdom": "^26.1.0"
+    "webblackbox": "workspace:*"
   }
 }

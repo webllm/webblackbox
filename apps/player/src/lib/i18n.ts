@@ -32,6 +32,9 @@ type PlayerMessages = {
   pageTitlePlayer: string;
   toolbarTitlePlayer: string;
   toolbarPlayerVersion: string;
+  openSaveExample: string;
+  archiveLoading: string;
+  archiveLoadCanceled: string;
   toolbarLoadArchive: string;
   toolbarLoadCompare: string;
   toolbarGitHubRepo: string;
@@ -71,6 +74,8 @@ type PlayerMessages = {
   evidenceMissingStatus: string;
   evidencePending: string;
   evidenceReveal: string;
+  evidenceOutsideRecording: string;
+  evidencePinnedRequest: string;
   evidenceFirstMedia: string;
   evidenceLaterMedia: string;
   evidenceMediaOff: string;
@@ -274,7 +279,6 @@ type PlayerMessages = {
   scopeSummaryIframe: string;
   realtimeNoPayload: string;
   noScreenshotEvents: string;
-  screenshotBeforePlayhead: string;
   screenshotLoading: string;
   screenshotDecodeFailed: string;
   screenshotMissingBlob: string;
@@ -315,7 +319,6 @@ type PlayerMessages = {
   feedbackReplayStatusDelta: string;
   feedbackReplaySucceeded: string;
   feedbackReplayFailed: string;
-  encryptedArchivePassphraseRequired: string;
   encryptedArchivePrompt: string;
   uploadNetworkError: string;
   uploadAborted: string;
@@ -345,6 +348,9 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     pageTitlePlayer: "WebBlackbox Player",
     toolbarTitlePlayer: "Player",
     toolbarPlayerVersion: "Player version",
+    openSaveExample: "Open save failure example",
+    archiveLoading: "Opening {sourceName}…",
+    archiveLoadCanceled: "Archive loading canceled.",
     toolbarLoadArchive: "Load Archive",
     toolbarLoadCompare: "Load Compare",
     toolbarGitHubRepo: "GitHub Repo",
@@ -387,6 +393,8 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     evidenceMissingStatus: "Response status not recorded",
     evidencePending: "Outcome not recorded",
     evidenceReveal: "Show in timeline",
+    evidenceOutsideRecording: "No visual covers this moment.",
+    evidencePinnedRequest: "Selected request shown separately",
     evidenceFirstMedia: "Go to first visual",
     evidenceLaterMedia: "The first visual is later in this recording.",
     evidenceMediaOff: "Screenshots and recording were turned off.",
@@ -596,7 +604,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     scopeSummaryIframe: "iframe",
     realtimeNoPayload: "(no payload)",
     noScreenshotEvents: "No screenshot events in this archive.",
-    screenshotBeforePlayhead: "No screenshot available before this playhead.",
     screenshotLoading: "Loading screenshot...",
     screenshotDecodeFailed: "Failed to decode screenshot.",
     screenshotMissingBlob: "Missing screenshot blob: {shotId}",
@@ -642,7 +649,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     feedbackReplayStatusDelta: "{status} (captured {captured}, delta {delta})",
     feedbackReplaySucceeded: "Replayed {reqId}: {statusLabel}",
     feedbackReplayFailed: "Replay failed for {reqId}.",
-    encryptedArchivePassphraseRequired: "Passphrase is required for encrypted archive.",
     encryptedArchivePrompt:
       "Archive '{fileName}' is encrypted. Enter passphrase to continue loading.",
     uploadNetworkError: "Network error while uploading archive.",
@@ -702,6 +708,9 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     pageTitlePlayer: "WebBlackbox 播放器",
     toolbarTitlePlayer: "播放器",
     toolbarPlayerVersion: "播放器版本",
+    openSaveExample: "查看保存失败示例",
+    archiveLoading: "正在打开 {sourceName}…",
+    archiveLoadCanceled: "已取消加载归档。",
     toolbarLoadArchive: "加载归档",
     toolbarLoadCompare: "加载对比归档",
     toolbarGitHubRepo: "GitHub 仓库",
@@ -744,6 +753,8 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     evidenceMissingStatus: "响应状态未记录",
     evidencePending: "结果未记录",
     evidenceReveal: "在时间线中显示",
+    evidenceOutsideRecording: "当前时间点没有可播放的画面。",
+    evidencePinnedRequest: "另列当前选中的请求",
     evidenceFirstMedia: "跳到首个画面",
     evidenceLaterMedia: "首个画面在当前播放位置之后。",
     evidenceMediaOff: "本次录制已关闭截图和录像。",
@@ -949,7 +960,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     scopeSummaryIframe: "子框架",
     realtimeNoPayload: "（无载荷）",
     noScreenshotEvents: "该归档中没有截图事件。",
-    screenshotBeforePlayhead: "当前播放头之前没有可用截图。",
     screenshotLoading: "截图加载中...",
     screenshotDecodeFailed: "截图解码失败。",
     screenshotMissingBlob: "缺少截图 Blob：{shotId}",
@@ -992,7 +1002,6 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     feedbackReplayStatusDelta: "{status}（录制值 {captured}，差值 {delta}）",
     feedbackReplaySucceeded: "已重放 {reqId}：{statusLabel}",
     feedbackReplayFailed: "{reqId} 重放失败。",
-    encryptedArchivePassphraseRequired: "加密归档必须提供口令。",
     encryptedArchivePrompt: "归档“{fileName}”已加密。请输入口令后继续加载。",
     uploadNetworkError: "上传归档时发生网络错误。",
     uploadAborted: "上传已取消。",

@@ -49,7 +49,9 @@ function isRecordedTrigger(event: WebBlackboxEvent): boolean {
     case "nav.commit":
       return true;
     case "user.keydown":
-      return ["Enter", "NumpadEnter", "Space", " "].includes(String(asRecord(event.data)?.key));
+      return ["Enter", "NumpadEnter", "Space", " "].includes(
+        asString(asRecord(event.data)?.key) ?? ""
+      );
     default:
       return false;
   }

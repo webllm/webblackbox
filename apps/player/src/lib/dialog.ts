@@ -13,6 +13,7 @@ export function openDialog(dialog: HTMLDialogElement, autofocus: HTMLElement): P
 
     dialog.showModal();
     requestAnimationFrame(() => {
+      if (!dialog.open) return;
       autofocus.focus();
       if (autofocus instanceof HTMLInputElement) {
         autofocus.select();

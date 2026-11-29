@@ -6,7 +6,7 @@ import {
 } from "@webblackbox/protocol";
 import { type createPlayerI18n } from "./lib/i18n.js";
 import { evidenceRequestFields, type EvidenceItem, type SessionTriage } from "./lib/triage.js";
-import { asRecord } from "./lib/parsing.js";
+import { asRecord, asString } from "./lib/parsing.js";
 import { formatMono } from "./lib/format.js";
 
 type Messages = ReturnType<typeof createPlayerI18n>["messages"];
@@ -58,7 +58,7 @@ function nodeLabel(event: WebBlackboxEvent, m: Messages): string {
         ? m.evidenceCanceled
         : m.evidenceTransportEvent;
     case "user.click":
-      return String(asRecord(asRecord(event.data)?.target)?.tag).toUpperCase() === "BUTTON"
+      return asString(asRecord(asRecord(event.data)?.target)?.tag)?.toUpperCase() === "BUTTON"
         ? m.evidenceClickButton
         : m.evidenceClick;
     case "user.dblclick":

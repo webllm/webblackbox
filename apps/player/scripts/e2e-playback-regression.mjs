@@ -10,6 +10,7 @@ import { dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import JSZip from "jszip";
+import { prepareEvidenceFixtures, verifyEvidenceWorkflows } from "./lib/evidence-regression.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const playerRoot = resolve(root, "..");
@@ -66,6 +67,15 @@ async function main() {
   const archivePath = resolve(artifactsDir, "mixed-mono-playback.webblackbox");
   await writeFile(archivePath, await createMixedMonoArchive());
 
+  await writeFile(
+    resolve(artifactsDir, "broken-image.webblackbox"),
+    await createMixedMonoArchive({ brokenImage: true })
+  );
+  await writeFile(
+    resolve(artifactsDir, "later-image.webblackbox"),
+    await createMixedMonoArchive({ faultOffset: 350 })
+  );
+  await prepareEvidenceFixtures(artifactsDir);
   const server = await startPlayerServer(playerDir);
   state.server = server.server;
 
@@ -198,6 +208,8 @@ async function main() {
     playwright
   );
 
+  await verifyEvidenceWorkflows({ client, playerUrl, artifactsDir, waitFor, loadArchiveFile });
+
   if (runtimeExceptions.length > 0) {
     throw new Error(`Player page runtime exceptions: ${JSON.stringify(runtimeExceptions)}`);
   }
@@ -220,14 +232,16 @@ async function main() {
   await cleanup();
 }
 
-async function createMixedMonoArchive() {
+async function createMixedMonoArchive({ brokenImage = false, faultOffset = 1500 } = {}) {
   const zip = new JSZip();
   const textEncoder = new TextEncoder();
   const base = 1_700_000_000_000;
-  const screenshotBytes = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
-    "base64"
-  );
+  const screenshotBytes = brokenImage
+    ? Buffer.from("invalid image")
+    : Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        "base64"
+      );
   const responseBytes = textEncoder.encode(
     JSON.stringify({
       ok: true,
@@ -366,7 +380,7 @@ async function createMixedMonoArchive() {
       source: "console-api",
       text: "mixed mono fixture loaded"
     }),
-    event("E-090", base + 1_500, base + 901_500, "error.exception", {
+    event("E-090", base + faultOffset, base + 900_000 + faultOffset, "error.exception", {
       message: "Synthetic fixture error",
       name: "Error",
       stack: "Error: Synthetic fixture error"
@@ -557,8 +571,26 @@ async function startPlayerServer(rootDir) {
   const server = createServer(async (request, response) => {
     try {
       const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+      const path = decodeURIComponent(requestUrl.pathname);
+      if (path === "/api/save" && request.method === "POST") {
+        writeJson(response, 503, { ok: false });
+        return;
+      }
+      if (path.startsWith("/fixtures/")) {
+        await serveStatic(response, artifactsDir, path.slice("/fixtures/".length));
+        return;
+      }
+      if (path === "/api/share/badshare1/archive") {
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end("invalid archive");
+        return;
+      }
+      if (path === "/api/share/demo5031/archive") {
+        await serveStatic(response, rootDir, "examples/save-503.webblackbox");
+        return;
+      }
       const relativePath =
-        decodeURIComponent(requestUrl.pathname).replace(/^\/+/, "") || "index.html";
+        path.replace(/^\/webblackbox\//, "/").replace(/^\/+/, "") || "index.html";
       await serveStatic(response, rootDir, relativePath);
     } catch (error) {
       writeJson(response, 500, {
@@ -960,9 +992,9 @@ async function waitForPlayerReady(client, timeoutMs) {
   );
 }
 
-async function loadArchiveFile(client, archivePath) {
+async function loadArchiveFile(client, archivePath, selector = "#archive-input") {
   const runtimeResult = await client.send("Runtime.evaluate", {
-    expression: "document.querySelector('#archive-input')",
+    expression: `document.querySelector(${JSON.stringify(selector)})`,
     returnByValue: false,
     awaitPromise: false
   });
@@ -976,13 +1008,6 @@ async function loadArchiveFile(client, archivePath) {
     files: [archivePath],
     objectId
   });
-  await client.evaluate(`
-    (() => {
-      const input = document.querySelector('#archive-input');
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
-    })()
-  `);
 }
 
 async function waitForPlaybackRegressionSnapshot(client, timeoutMs) {

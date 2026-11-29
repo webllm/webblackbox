@@ -89,6 +89,7 @@ textarea {
   height: 100vh;
   display: grid;
   grid-template-rows: auto auto auto 8px auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
   overflow: hidden;
 }
@@ -501,6 +502,13 @@ input[type="file"],
   gap: 6px;
   padding: 8px 14px;
   min-width: 0;
+}
+.stage-body:has(.stage-frame:not([hidden])) .evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 8px;
 }
 .evidence-heading,
 .evidence-metrics,
@@ -2434,6 +2442,23 @@ input[type="file"],
 }
 
 @media (max-width: 760px) {
+  .toolbar-loaders {
+    flex-wrap: wrap;
+    row-gap: 5px;
+  }
+  .toolbar-loaders .upload,
+  .toolbar-loaders .ui-button {
+    min-height: 28px;
+    white-space: nowrap;
+  }
+  .status-actions {
+    min-width: 0;
+  }
+  .status-item {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .shell {
     height: auto;
     min-height: 100vh;

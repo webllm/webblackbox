@@ -550,6 +550,7 @@ const refs = {
   preview: getElement<HTMLImageElement>("filmstrip-preview"),
   recording: getElement<HTMLVideoElement>("filmstrip-recording"),
   stagePlaceholder: getElement<HTMLElement>("stage-placeholder"),
+  filmstripWrap: getElement<HTMLElement>("filmstrip-wrap"),
   filmstripMeta: getElement<HTMLElement>("filmstrip-meta"),
   filmstripList: getElement<HTMLUListElement>("filmstrip-list"),
   timelineList: getElement<HTMLUListElement>("timeline-list"),
@@ -599,6 +600,8 @@ const refs = {
 };
 
 const evidenceRoot = createRoot(refs.evidenceStage);
+const archiveReads: Partial<Record<"primary" | "compare", AbortController>> = {};
+let passphraseQueue = Promise.resolve();
 
 const panelTabButtons = Array.from(
   refs.panelTabs.querySelectorAll<HTMLButtonElement>("button[data-log-panel]")
@@ -630,6 +633,16 @@ function bindGlobalActions(): void {
 
   refs.archiveInput.addEventListener("change", () => {
     void handlePrimaryArchiveChange();
+  });
+
+  getElement<HTMLButtonElement>("open-save-example").addEventListener("click", () => {
+    void loadPrimaryArchiveBytes("save-503.webblackbox", async (signal) => {
+      const response = await fetch(new URL("./examples/save-503.webblackbox", document.baseURI), {
+        signal
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return new Uint8Array(await response.arrayBuffer());
+    });
   });
 
   refs.compareInput.addEventListener("change", () => {
@@ -1509,21 +1522,41 @@ async function handlePrimaryArchiveChange(): Promise<void> {
     return;
   }
 
+  refs.archiveInput.value = "";
   await loadPrimaryArchiveFile(file);
 }
 
 async function loadPrimaryArchiveFile(file: File): Promise<void> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  await loadPrimaryArchiveBytes(bytes, file.name);
+  await loadPrimaryArchiveBytes(file.name, async () => new Uint8Array(await file.arrayBuffer()));
 }
 
-async function loadPrimaryArchiveBytes(bytes: Uint8Array, sourceName: string): Promise<void> {
+function beginArchiveRead(slot: "primary" | "compare"): AbortSignal {
+  archiveReads[slot]?.abort();
+  const controller = new AbortController();
+  archiveReads[slot] = controller;
+  return controller.signal;
+}
+
+async function loadPrimaryArchiveBytes(
+  sourceName: string,
+  read: (signal: AbortSignal) => Promise<Uint8Array>,
+  shareId?: string
+): Promise<"loaded" | "canceled" | "failed" | "superseded"> {
+  const signal = beginArchiveRead("primary");
+  setFeedback(i18n.t("archiveLoading", { sourceName }));
   pausePlayback();
   hideProgressHover();
   state.lastPanelBucket = Number.NEGATIVE_INFINITY;
 
   try {
-    const player = await openArchiveWithPassphraseFallback(bytes, sourceName);
+    const bytes = await read(signal);
+    if (signal.aborted) return "superseded";
+    const player = await openArchiveWithPassphraseFallback(bytes, sourceName, signal);
+    if (signal.aborted) return "superseded";
+    if (!player) {
+      setFeedback(i18n.messages.archiveLoadCanceled);
+      return "canceled";
+    }
     const model = buildArchiveModel(player);
 
     resetScreenshotResources();
@@ -1550,22 +1583,31 @@ async function loadPrimaryArchiveBytes(bytes: Uint8Array, sourceName: string): P
 
     await renderAll({ forcePanels: true, forceScreenshot: true });
 
+    if (signal.aborted) return "superseded";
     const feedbackKey = model.hasPlayback
       ? "feedbackArchiveLoaded"
       : "feedbackArchiveLoadedWithoutPlayback";
-    setFeedback(i18n.t(feedbackKey, { sourceName }));
-  } catch (error) {
     setFeedback(
-      i18n.t("feedbackArchiveLoadFailed", {
+      shareId
+        ? i18n.t("feedbackSharedArchiveLoaded", { shareId })
+        : i18n.t(feedbackKey, { sourceName })
+    );
+    return "loaded";
+  } catch (error) {
+    if (signal.aborted) return "superseded";
+    setFeedback(
+      i18n.t(shareId ? "feedbackSharedArchiveLoadFailed" : "feedbackArchiveLoadFailed", {
         sourceName,
         error: String(error)
       })
     );
+    return "failed";
   }
 }
 
 async function handleCompareArchiveChange(): Promise<void> {
   const file = refs.compareInput.files?.[0];
+  const signal = beginArchiveRead("compare");
 
   if (!file) {
     state.comparePlayer = null;
@@ -1577,15 +1619,21 @@ async function handleCompareArchiveChange(): Promise<void> {
 
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const comparePlayer = await openArchiveWithPassphraseFallback(bytes, file.name);
+    if (signal.aborted) return;
+    const comparePlayer = await openArchiveWithPassphraseFallback(bytes, file.name, signal);
+    if (signal.aborted) return;
+    if (!comparePlayer) {
+      setFeedback(i18n.messages.archiveLoadCanceled);
+      return;
+    }
+    const model = buildArchiveModel(comparePlayer);
     state.comparePlayer = comparePlayer;
-    state.compareModel = buildArchiveModel(comparePlayer);
+    state.compareModel = model;
     refreshCompareSummary();
     renderSummary();
     setFeedback(i18n.t("feedbackCompareLoaded", { fileName: file.name }));
   } catch (error) {
-    state.comparePlayer = null;
-    state.compareModel = null;
+    if (signal.aborted) return;
     setFeedback(
       i18n.t("feedbackCompareLoadFailed", {
         fileName: file.name,
@@ -1601,7 +1649,6 @@ function refreshCompareSummary(): void {
     return;
   }
 
-  state.compareModel = null;
   state.compareSummary = null;
 }
 
@@ -1950,27 +1997,17 @@ async function loadArchiveFromShareReference(reference: string, apiKey: string):
   writeStoredText(SHARE_SERVER_BASE_URL_STORAGE_KEY, resolved.baseUrl);
   rememberShareServerApiKey(resolved.baseUrl, trimmedApiKey);
 
-  try {
-    const headers: Record<string, string> = {};
-    if (trimmedApiKey.length > 0) {
-      headers["x-webblackbox-api-key"] = trimmedApiKey;
-    }
-
-    const response = await fetch(resolved.archiveUrl, {
-      headers
-    });
-
-    if (!response.ok) {
-      const message = await response.text();
-      throw new Error(message || `HTTP ${response.status}`);
-    }
-
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    await loadPrimaryArchiveBytes(bytes, `shared-${resolved.shareId}.webblackbox`);
-    setFeedback(i18n.t("feedbackSharedArchiveLoaded", { shareId: resolved.shareId }));
-  } catch (error) {
-    setFeedback(i18n.t("feedbackSharedArchiveLoadFailed", { error: String(error) }));
-  }
+  await loadPrimaryArchiveBytes(
+    `shared-${resolved.shareId}.webblackbox`,
+    async (signal) => {
+      const headers: Record<string, string> = {};
+      if (trimmedApiKey) headers["x-webblackbox-api-key"] = trimmedApiKey;
+      const response = await fetch(resolved.archiveUrl, { headers, signal });
+      if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+      return new Uint8Array(await response.arrayBuffer());
+    },
+    resolved.shareId
+  );
 }
 
 async function maybeAutoLoadSharedArchiveFromLocation(): Promise<void> {
@@ -3834,15 +3871,15 @@ function renderWaterfall(): void {
     state.pinnedEventId && state.selectedRequestId
       ? model.waterfallByReqId.get(state.selectedRequestId)
       : null;
+  renderNetworkSummary(model, visibleEntries, filteredEntries, renderedEntries);
   if (
     pinnedRequest &&
     pinnedRequest.startMono <= state.playheadMono &&
     !renderedEntries.includes(pinnedRequest)
   ) {
     renderedEntries.push(pinnedRequest);
+    refs.networkSummary.textContent += " · " + i18n.messages.evidencePinnedRequest;
   }
-
-  renderNetworkSummary(model, visibleEntries, filteredEntries, renderedEntries);
 
   if (renderedEntries.length === 0) {
     if (!state.pinnedEventId) state.selectedRequestId = null;
@@ -4119,6 +4156,8 @@ function renderPerfSignals(): void {
 
 function renderFilmstripList(): void {
   const model = state.model;
+  refs.filmstripWrap.hidden =
+    !model || (model.screenshots.length === 0 && model.screenRecordings.length === 0);
 
   if (!model || model.screenshots.length === 0) {
     refs.filmstripList.innerHTML = `<li class="empty">${escapeHtml(i18n.messages.noScreenshotEvents)}</li>`;
@@ -4232,7 +4271,7 @@ async function syncScreenshotForPlayhead(
         ? i18n.messages.evidenceLaterMedia
         : first === null
           ? describeAbsentMedia(player.archive.privacyManifest, i18n.messages)
-          : i18n.messages.screenshotBeforePlayhead);
+          : i18n.messages.evidenceOutsideRecording);
     setEvidenceMedia(message, future, false);
     clearScreenshotView(message);
     return;
@@ -5651,8 +5690,9 @@ async function copyProgressHoverResponse(): Promise<void> {
 
 async function openArchiveWithPassphraseFallback(
   bytes: Uint8Array,
-  fileName: string
-): Promise<WebBlackboxPlayer> {
+  fileName: string,
+  signal: AbortSignal
+): Promise<WebBlackboxPlayer | null> {
   try {
     return await WebBlackboxPlayer.open(bytes);
   } catch (error) {
@@ -5662,29 +5702,35 @@ async function openArchiveWithPassphraseFallback(
       throw error;
     }
 
-    const passphrase = await promptArchivePassphrase(fileName);
-
-    if (!passphrase || passphrase.trim().length === 0) {
-      throw new Error(i18n.messages.encryptedArchivePassphraseRequired);
-    }
-
-    return WebBlackboxPlayer.open(bytes, {
-      passphrase: passphrase.trim()
-    });
+    // Both slots use one dialog. Let its close event settle before showing another prompt.
+    const prompt = passphraseQueue.then(() =>
+      signal.aborted ? null : promptArchivePassphrase(fileName, signal)
+    );
+    passphraseQueue = prompt.then(
+      () => {},
+      () => {}
+    );
+    const passphrase = await prompt;
+    if (!passphrase || signal.aborted) return null;
+    return WebBlackboxPlayer.open(bytes, { passphrase });
   }
 }
 
-async function promptArchivePassphrase(fileName: string): Promise<string | null> {
+async function promptArchivePassphrase(
+  fileName: string,
+  signal: AbortSignal
+): Promise<string | null> {
   refs.archivePassphraseContext.textContent = i18n.formatPassphrasePrompt(fileName);
   refs.archivePassphraseInput.value = "";
-  const result = await openDialog(refs.archivePassphraseDialog, refs.archivePassphraseInput);
-
-  if (result !== "confirm") {
-    return null;
+  const close = () => refs.archivePassphraseDialog.close("cancel");
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    const result = await openDialog(refs.archivePassphraseDialog, refs.archivePassphraseInput);
+    return result === "confirm" ? refs.archivePassphraseInput.value.trim() || null : null;
+  } finally {
+    signal.removeEventListener("abort", close);
+    refs.archivePassphraseInput.value = "";
   }
-
-  const trimmed = refs.archivePassphraseInput.value.trim();
-  return trimmed.length > 0 ? trimmed : null;
 }
 
 function setFeedback(text: string): void {

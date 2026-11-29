@@ -142,12 +142,18 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.3
         version: 19.2.3(@types/react@19.2.14)
+      '@webblackbox/pipeline':
+        specifier: workspace:*
+        version: link:../../packages/pipeline
       jsdom:
         specifier: ^26.1.0
         version: 26.1.0
       jszip:
         specifier: ^3.10.1
         version: 3.10.1
+      webblackbox:
+        specifier: workspace:*
+        version: link:../../packages/webblackbox
 
   apps/share-server:
     dependencies:

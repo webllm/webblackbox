@@ -42,6 +42,9 @@ export function PlayerShell({ locale = "en" }: PlayerShellProps = {}): React.JSX
             {messages.toolbarLoadArchive}
           </label>
           <Input id="archive-input" type="file" accept=".webblackbox,.zip" />
+          <Button type="button" id="open-save-example" variant="secondary">
+            {messages.openSaveExample}
+          </Button>
           <label className="upload secondary" htmlFor="compare-input">
             {messages.toolbarLoadCompare}
           </label>
@@ -266,7 +269,7 @@ export function PlayerShell({ locale = "en" }: PlayerShellProps = {}): React.JSX
           </div>
         </div>
 
-        <div className="filmstrip-wrap">
+        <div id="filmstrip-wrap" className="filmstrip-wrap" hidden>
           <p id="filmstrip-meta" className="mono"></p>
           <ul id="filmstrip-list" className="shot-strip"></ul>
         </div>

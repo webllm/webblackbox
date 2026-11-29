@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
@@ -13,7 +14,8 @@ import {
   generateBugReportBundle,
   generatePlaywrightFromArchive,
   listArchives,
-  summarizeActions
+  summarizeActions,
+  summarizeNetworkIssues
 } from "./session-tools.js";
 
 const tempDirs: string[] = [];
@@ -30,6 +32,17 @@ afterEach(async () => {
 });
 
 describe("session tools", () => {
+  it("counts the hosted Lite example as an HTTP failure while preserving the transport flag", async () => {
+    const path = fileURLToPath(
+      new URL("../../player/public/examples/save-503.webblackbox", import.meta.url)
+    );
+    const result = await summarizeNetworkIssues({ path });
+    expect(result.totals).toEqual({ requests: 1, failed: 1, slow: 0 });
+    expect(result.issues).toMatchObject([
+      { method: "POST", url: "/api/save", status: 503, failed: false }
+    ]);
+  });
+
   it("lists archive files and ignores non-archive files", async () => {
     const root = await mkdtemp(join(tmpdir(), "wb-mcp-list-"));
     tempDirs.push(root);

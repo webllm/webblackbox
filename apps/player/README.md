@@ -2,6 +2,8 @@
 
 React-based session playback application for analyzing `.webblackbox` archives.
 
+Choose **Open save failure example** on the [hosted Player](https://webllm.github.io/webblackbox/) to inspect the recorded click, `POST /api/save` and HTTP 503 response. Each step opens its original event. The example is a synthetic offline archive with the Lite metadata shape. To regenerate it after building workspace dependencies, run `pnpm --filter @webblackbox/player example:generate`.
+
 ## Overview
 
 The Player provides an interactive UI for exploring recorded web sessions with multiple analysis panels:
