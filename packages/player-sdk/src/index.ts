@@ -155,6 +155,8 @@ export type PlayerDerivedView = {
 
 /** Parsed archive metadata and indexes. */
 export type PlayerArchive = {
+  /** A legacy archive can carry a private page title in its public header. */
+  hasPublicPageTitle?: boolean;
   manifest: ExportManifest;
   timeIndex: ChunkTimeIndexEntry[];
   requestIndex: RequestIndexEntry[];
@@ -584,6 +586,15 @@ export class WebBlackboxPlayer {
     const integrity = await readIntegrityManifest(zip, archiveKey, encryptedFiles);
     assertArchiveFileSet(zip, integrity);
     await assertManifestIntegrity(zip, integrity);
+    const hasPublicPageTitle = Boolean(manifest.site.title);
+    const site = await readOptionalIntegrityArchiveJson<{ title?: string }>(
+      zip,
+      integrity,
+      "privacy/site.json",
+      archiveKey,
+      encryptedFiles
+    );
+    if (typeof site?.title === "string") manifest.site.title = site.title;
     const timeIndex = await readIntegrityArchiveJson<ChunkTimeIndexEntry[]>(
       zip,
       integrity,
@@ -629,6 +640,7 @@ export class WebBlackboxPlayer {
       zip,
       {
         manifest,
+        hasPublicPageTitle,
         timeIndex,
         requestIndex,
         invertedIndex,

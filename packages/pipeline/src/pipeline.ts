@@ -229,6 +229,7 @@ export class FlightRecorderPipeline {
       const events = await this.decodeEventsFromChunks(chunks);
       const encrypted = typeof options.passphrase === "string" && options.passphrase.length > 0;
       const privacyManifest = await buildPrivacyManifest({
+        siteTitle: this.options.session.title,
         events,
         blobs,
         capturePolicy: this.options.capturePolicy,
@@ -562,6 +563,7 @@ export class FlightRecorderPipeline {
     const events = selectedChunks.flatMap((chunk) => chunk.events);
     const encrypted = typeof passphrase === "string" && passphrase.length > 0;
     const privacyManifest = await buildPrivacyManifest({
+      siteTitle: this.options.session.title,
       events,
       blobs: exportData.blobs,
       capturePolicy: this.options.capturePolicy,

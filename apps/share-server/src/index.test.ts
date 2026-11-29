@@ -192,6 +192,26 @@ describe("share-server", () => {
     expect(response.status).toBe(422);
   });
 
+  it("rejects older encrypted archives with a public page title", async () => {
+    const server = await startShareServer();
+    const response = await fetch(`${server.baseUrl}/api/share/upload`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-webblackbox-api-key": apiKey,
+        "x-webblackbox-share-summary": encodeURIComponent(JSON.stringify(buildPassedShareSummary()))
+      },
+      body: Buffer.from(
+        await createEncryptedEnvelopeArchive({ publicTitle: "Private fixture title" })
+      )
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      plaintextEncryptedPaths: ["manifest.json#site.title"]
+    });
+  });
+
   it("rejects encrypted public share uploads with incomplete encrypted file metadata", async () => {
     const server = await startShareServer();
 
@@ -819,6 +839,7 @@ function buildPassedShareSummary(): unknown {
 
 async function createEncryptedEnvelopeArchive(
   options: {
+    publicTitle?: string;
     completeEncryptionMap?: boolean;
     privateFileMode?: "ciphertext" | "plaintext";
     blobFileMode?: "ciphertext" | "plaintext";
@@ -835,6 +856,7 @@ async function createPlaintextEnvelopeArchive(): Promise<Uint8Array> {
 async function createEnvelopeArchive(
   encrypted: boolean,
   options: {
+    publicTitle?: string;
     completeEncryptionMap?: boolean;
     privateFileMode?: "ciphertext" | "plaintext";
     blobFileMode?: "ciphertext" | "plaintext";
@@ -860,7 +882,7 @@ async function createEnvelopeArchive(
     mode: "lite",
     site: {
       origin: "https://fixture.example",
-      title: "Fixture"
+      ...(options.publicTitle ? { title: options.publicTitle } : {})
     },
     chunkCodec: "ndjson",
     redactionProfile: {

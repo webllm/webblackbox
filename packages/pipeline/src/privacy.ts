@@ -13,6 +13,7 @@ import { sha256Hex } from "./hash.js";
 import type { StoredBlob } from "./storage.js";
 
 export type PrivacyManifestInput = {
+  siteTitle?: string;
   events: WebBlackboxEvent[];
   blobs: StoredBlob[];
   capturePolicy?: CapturePolicy;
@@ -84,6 +85,7 @@ const SCANNER_PATTERNS: ScannerPattern[] = [
 export async function buildPrivacyManifest(input: PrivacyManifestInput): Promise<PrivacyManifest> {
   const generatedAt = input.generatedAt ?? new Date();
   const scanner = await scanPrivacyTargets([
+    ...(input.siteTitle ? [{ path: "site.title", text: input.siteTitle }] : []),
     ...input.events.map((event) => ({
       path: `event:${event.id}`,
       text: extractEventScanText(event)

@@ -89,6 +89,14 @@ export async function createWebBlackboxArchive(
     entrySizes.push([path, await addJsonFile(zip, path, value, fileHashes, encryption)]);
   }
 
+  if (encryption && input.manifest.site.title) {
+    const path = "privacy/site.json";
+    entrySizes.push([
+      path,
+      await addJsonFile(zip, path, { title: input.manifest.site.title }, fileHashes, encryption)
+    ]);
+  }
+
   for (const blob of input.blobs) {
     const extension = inferBlobFileExtension(blob.mime);
     const path = `blobs/sha256-${blob.hash}.${extension}`;
@@ -107,6 +115,7 @@ export async function createWebBlackboxArchive(
   const manifest: ExportManifest = encryption
     ? {
         ...input.manifest,
+        site: { origin: input.manifest.site.origin },
         encryption: encryption.meta
       }
     : input.manifest;
@@ -210,6 +219,13 @@ export async function readWebBlackboxArchive(
   );
 
   await verifyArchiveIntegrity(zip, integrity);
+  const site = await readOptionalArchiveJson<{ title?: string }>(
+    zip,
+    "privacy/site.json",
+    manifest,
+    archiveKey
+  );
+  if (typeof site?.title === "string") manifest.site.title = site.title;
 
   const timeIndex = await readArchiveJson<ChunkTimeIndexEntry[]>(
     zip,

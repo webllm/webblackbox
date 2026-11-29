@@ -14,6 +14,7 @@ export function isPrivateArchivePath(path: string): boolean {
     path === "index/time.json" ||
     path === "index/req.json" ||
     path === "index/inv.json" ||
+    path === "privacy/site.json" ||
     path === "privacy/manifest.json"
   );
 }

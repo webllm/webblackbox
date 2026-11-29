@@ -1841,6 +1841,10 @@ async function shareLoadedArchive(): Promise<void> {
     return;
   }
 
+  if (player.archive.hasPublicPageTitle) {
+    setFeedback(i18n.messages.feedbackSharePublicTitle);
+    return;
+  }
   const shareConfig = await promptShareUploadConfig();
 
   if (!shareConfig) {

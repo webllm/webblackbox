@@ -805,6 +805,8 @@ async function inspectArchiveEnvelope(bytes: Uint8Array): Promise<ArchiveEnvelop
     const plaintextEncryptedPaths = encrypted
       ? await collectPlaintextEncryptedPrivatePaths(zip, privatePaths, encryptedFiles)
       : [];
+    if (encrypted && asRecord(manifest.site).title)
+      plaintextEncryptedPaths.push("manifest.json#site.title");
 
     return {
       encrypted,
@@ -875,7 +877,7 @@ function looksLikePlaintextPrivateArchiveFile(path: string, bytes: Uint8Array): 
     return isPlainJsonBytes(bytes);
   }
 
-  if (path === "privacy/manifest.json") {
+  if (path === "privacy/manifest.json" || path === "privacy/site.json") {
     return isPlainJsonBytes(bytes);
   }
 

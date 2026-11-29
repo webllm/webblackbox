@@ -876,6 +876,23 @@ describe("pipeline", () => {
     });
   });
 
+  it("protects page titles and includes them in the privacy scan", async () => {
+    const title = "Messages for person@example.test";
+    const pipeline = new FlightRecorderPipeline({
+      session: { ...SESSION, title },
+      storage: new MemoryPipelineStorage()
+    });
+    await pipeline.start();
+    const archive = await pipeline.exportBundle({ passphrase: "fixture" });
+    const zip = await JSZip.loadAsync(archive.bytes);
+    expect(await zip.file("manifest.json")!.async("string")).not.toContain(title);
+    const parsed = await readWebBlackboxArchive(archive.bytes, { passphrase: "fixture" });
+    expect(parsed.manifest.site.title).toBe(title);
+    expect(parsed.privacyManifest?.scanner.findings.some((f) => f.path === "site.title")).toBe(
+      true
+    );
+  });
+
   it("supports AES-GCM export encryption with passphrase", async () => {
     const storage = new MemoryPipelineStorage();
     const pipeline = new FlightRecorderPipeline({
