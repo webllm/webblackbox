@@ -2208,6 +2208,9 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
     router = createCdpRouter(createChromeDebuggerTransport());
 
     const unsubscribeEvent = router.onEvent((event) => {
+      if (event.tabId !== runtime.tabId) {
+        return;
+      }
       const normalizedPayload = normalizeFullModePayload(event.method, event.params ?? {});
 
       if (event.method === "HeapProfiler.addHeapSnapshotChunk") {
