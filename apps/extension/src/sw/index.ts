@@ -772,7 +772,9 @@ async function handleInboundMessage(
   }
 
   if (message.kind === "content.stop-drained") {
-    markStopDrainAckReceived(message.sid);
+    if (pendingStopDrainAcks.get(message.sid)?.tabId === (senderTabId ?? port?.sender?.tab?.id)) {
+      markStopDrainAckReceived(message.sid);
+    }
     return;
   }
 
@@ -1224,11 +1226,11 @@ function hasExportPassphrase(passphrase: string | undefined): passphrase is stri
 }
 
 function ingestRawEvent(rawEvent: RawRecorderEvent): void {
-  const runtime =
-    sessionsByTab.get(rawEvent.tabId) ??
-    (typeof rawEvent.sid === "string" ? sessionsBySid.get(rawEvent.sid) : undefined);
+  const runtime = rawEvent.sid
+    ? sessionsBySid.get(rawEvent.sid)
+    : sessionsByTab.get(rawEvent.tabId);
 
-  if (!runtime) {
+  if (!runtime || runtime.tabId !== rawEvent.tabId || (runtime.stoppedAt && !runtime.stopping)) {
     return;
   }
 
@@ -4539,7 +4541,13 @@ function resolveUrlOrigin(value: string): string | null {
 
 function broadcast(message: ExtensionOutboundMessage): void {
   for (const port of connectedPorts) {
-    sendPortMessage(port, message);
+    if (
+      port.name === PORT_NAMES.popup ||
+      port.name === PORT_NAMES.options ||
+      port.name === PORT_NAMES.sessions
+    ) {
+      sendPortMessage(port, message);
+    }
   }
 }
 
