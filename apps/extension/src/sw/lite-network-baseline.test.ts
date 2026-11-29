@@ -88,6 +88,7 @@ describe("lite-network-baseline", () => {
         method: "GET",
         url: "https://example.com/api/items",
         duration: 114,
+        canceled: true,
         message: "net::ERR_ABORTED",
         errorText: "net::ERR_ABORTED"
       }

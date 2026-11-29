@@ -595,6 +595,13 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
       }
 
       const requestMeta = resolveFetchRequestMeta(args);
+      const [input, init] = args;
+      const signal =
+        init?.signal !== undefined
+          ? init.signal
+          : input instanceof Request
+            ? input.signal
+            : undefined;
       const reqId = nextRequestId("fetch");
       const startedMono = monotonicTime();
 
@@ -639,6 +646,7 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
           requestId: reqId,
           method: requestMeta.method,
           url: sanitizeOptionalUrl(requestMeta.url),
+          canceled: signal?.aborted && signal.reason?.name !== "TimeoutError" ? true : undefined,
           duration: monotonicTime() - startedMono,
           message: error instanceof Error ? error.message : String(error),
           errorText: error instanceof Error ? error.message : String(error)
@@ -706,6 +714,7 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
           const message = event.type === "abort" ? "XHR aborted" : "XHR " + event.type;
           emit("fetchError", {
             ...request,
+            canceled: event.type === "abort" ? true : undefined,
             duration: monotonicTime() - startedMono,
             message,
             errorText: message

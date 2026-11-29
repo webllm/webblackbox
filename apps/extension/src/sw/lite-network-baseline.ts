@@ -107,6 +107,7 @@ export function buildLiteNetworkFailureRawEvent(
       method: normalizeMethod(details.method),
       url: sanitizeUrlForPrivacy(details.url),
       duration: normalizeDuration(details.duration),
+      canceled: details.error === "net::ERR_ABORTED" ? true : undefined,
       message,
       errorText: message
     }

@@ -267,6 +267,7 @@ function normalizeContentNetworkFailedPayload(
     method: method ? method.toUpperCase() : undefined,
     url: sanitizedUrl,
     duration: asFiniteNumber(payload?.duration) ?? undefined,
+    canceled: asBoolean(payload?.canceled),
     message: asString(payload?.message) ?? undefined,
     errorText: asString(payload?.errorText) ?? asString(payload?.message) ?? undefined
   });

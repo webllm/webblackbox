@@ -359,6 +359,24 @@ describe("recorder", () => {
     expect(result.freezeReason).toBe("error");
   });
 
+  it("retains an explicit cancellation in metadata-only Lite archives", () => {
+    const recorder = new WebBlackboxRecorder({
+      ...TEST_CONFIG,
+      capturePolicy: DEFAULT_CAPTURE_POLICY
+    });
+    const result = recorder.ingest({
+      source: "content",
+      rawType: "fetchError",
+      sid: "S-abort",
+      tabId: 1,
+      t: 100,
+      mono: 3,
+      payload: { reqId: "R", canceled: true, message: "private reason" }
+    });
+    expect(result.event).toMatchObject({ type: "network.failed", data: { canceled: true } });
+    expect(result.event?.data).not.toHaveProperty("message");
+  });
+
   it("treats repeated network failures as network freeze", () => {
     const recorder = new WebBlackboxRecorder(TEST_CONFIG);
     const base = Date.now();

@@ -186,6 +186,31 @@ describe("injected-hooks", () => {
     expect(String((networkBody?.payload as { body?: unknown }).body ?? "")).toContain('"ok":true');
   });
 
+  it("marks explicit fetch cancellation and keeps timeout and ordinary failures distinct", async () => {
+    const controller = new AbortController();
+    controller.abort("superseded");
+    const timedOut = AbortSignal.abort(new DOMException("Expired", "TimeoutError"));
+    window.fetch = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    installInjectedLiteCaptureHooks({ flag: "__WB_TEST_INJECTED_CANCEL__" });
+    const url = "https://example.test/search";
+    const request = new Request(url, { signal: controller.signal });
+    for (const promise of [
+      window.fetch(url, { signal: controller.signal }),
+      window.fetch(request),
+      window.fetch(request, { signal: null }),
+      window.fetch(url, { signal: timedOut }),
+      window.fetch(url)
+    ]) {
+      await expect(promise).rejects.toThrow("fetch failed");
+    }
+    await delay(10);
+    expect(
+      captured.filter((e) => e.rawType === "fetchError").map((e) => e.payload.canceled)
+    ).toEqual([true, true, undefined, undefined, undefined]);
+  });
+
   it("skips response-body sampling until capture config enables it", async () => {
     const flag = "__WB_TEST_INJECTED_FETCH_CONFIG__";
 
@@ -366,6 +391,9 @@ describe("injected-hooks", () => {
     const ends = captured.filter((e) => e.rawType === "xhr" && e.payload.phase === "end");
     expect(ends.map((e) => e.payload.reqId)).toEqual(starts.map((e) => e.payload.reqId));
     expect(ends.map((e) => e.payload.failed)).toEqual([false, true, false, true, true]);
+    expect(
+      captured.filter((e) => e.rawType === "fetchError").map((e) => e.payload.canceled)
+    ).toEqual([undefined, undefined, true]);
     expect(captured.filter((e) => e.rawType === "fetchError").map((e) => e.payload.reqId)).toEqual(
       [1, 3, 4].map((i) => starts[i]?.payload.reqId)
     );
