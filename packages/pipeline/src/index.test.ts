@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import JSZip from "jszip";
 
 import {
@@ -1250,6 +1250,17 @@ describe("pipeline", () => {
 
     expect(stored).toHaveLength(8);
     expect(new Set(stored).size).toBe(8);
+  });
+
+  it("retries the same finalized chunk after a storage write fails", async () => {
+    const storage = new MemoryPipelineStorage();
+    const pipeline = new FlightRecorderPipeline({ storage, session: SESSION });
+    await pipeline.start();
+    await pipeline.ingestBatch([1, 2, 3].map((i) => createEvent("E-" + i, "user.click", i)));
+    vi.spyOn(storage, "putChunk").mockRejectedValueOnce(new Error("temporary write failure"));
+    await expect(pipeline.flush()).rejects.toThrow("temporary write failure");
+    await Promise.all([pipeline.flush(), pipeline.flush()]);
+    expect(await readStoredEventIds(storage, SESSION.sid)).toEqual(["E-1", "E-2", "E-3"]);
   });
 
   it("does not duplicate events when a flush races an in-flight ingest", async () => {

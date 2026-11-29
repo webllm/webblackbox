@@ -18,7 +18,7 @@ import {
 } from "@webblackbox/protocol";
 
 import { decodeChunkEvents, encodeChunkEvents } from "./codec.js";
-import { EventChunker } from "./chunker.js";
+import { EventChunker, type FinalizedChunk } from "./chunker.js";
 import { createWebBlackboxArchive } from "./exporter.js";
 import { sha256Hex } from "./hash.js";
 import { EventIndexer } from "./indexer.js";
@@ -94,6 +94,8 @@ const SYNTHETIC_EVIDENCE_PATTERN = /^(?:synthetic-fixture|ci-run):[A-Za-z0-9][A-
 
 export class FlightRecorderPipeline {
   private readonly chunker: EventChunker;
+  private writes: Promise<void> = Promise.resolve();
+  private unwrittenChunk?: StoredChunk;
   private readonly chunkCodec: (typeof CHUNK_CODECS)[number];
 
   public constructor(private readonly options: FlightRecorderPipelineOptions) {
@@ -111,63 +113,42 @@ export class FlightRecorderPipeline {
     await this.options.storage.putSession(this.options.session);
   }
 
-  public async ingest(event: WebBlackboxEvent): Promise<void> {
-    assertPrivacyClassifiedEvent(event);
-    const chunk = await this.chunker.append(event);
-
-    if (!chunk) {
-      return;
-    }
-
-    await this.persistChunk(
-      chunk.meta.chunkId,
-      chunk.meta.seq,
-      chunk.meta.codec,
-      chunk.events,
-      chunk.bytes
-    );
+  public ingest(event: WebBlackboxEvent): Promise<void> {
+    return this.ingestBatch([event]);
   }
 
   public async ingestBatch(events: WebBlackboxEvent[]): Promise<void> {
-    if (events.length === 0) {
-      return;
-    }
-
-    for (const event of events) {
-      assertPrivacyClassifiedEvent(event);
-    }
-
-    for (const event of events) {
-      const chunk = await this.chunker.append(event);
-
-      if (!chunk) {
-        continue;
+    for (const event of events) assertPrivacyClassifiedEvent(event);
+    await this.enqueueWrite(async () => {
+      for (const event of events) {
+        await this.storeFinalizedChunk(await this.chunker.append(event));
       }
-
-      await this.persistChunk(
-        chunk.meta.chunkId,
-        chunk.meta.seq,
-        chunk.meta.codec,
-        chunk.events,
-        chunk.bytes
-      );
-    }
+    });
   }
 
-  public async flush(): Promise<void> {
-    const chunk = await this.chunker.flush();
+  public flush(): Promise<void> {
+    return this.enqueueWrite(async () => {
+      await this.storeFinalizedChunk(await this.chunker.flush());
+    });
+  }
 
-    if (!chunk) {
-      return;
-    }
+  private enqueueWrite(task: () => Promise<void>): Promise<void> {
+    const next = this.writes.then(async () => {
+      if (this.unwrittenChunk) {
+        await this.options.storage.putChunk(this.unwrittenChunk);
+        this.unwrittenChunk = undefined;
+      }
+      await task();
+    });
+    this.writes = next.catch(() => undefined);
+    return next;
+  }
 
-    await this.persistChunk(
-      chunk.meta.chunkId,
-      chunk.meta.seq,
-      chunk.meta.codec,
-      chunk.events,
-      chunk.bytes
-    );
+  private async storeFinalizedChunk(chunk: FinalizedChunk | null): Promise<void> {
+    if (!chunk) return;
+    this.unwrittenChunk = { sid: this.options.session.sid, meta: chunk.meta, bytes: chunk.bytes };
+    await this.options.storage.putChunk(this.unwrittenChunk);
+    this.unwrittenChunk = undefined;
   }
 
   public async close(options: { purge?: boolean } = {}): Promise<void> {
@@ -657,37 +638,6 @@ export class FlightRecorderPipeline {
       selected: emptySelection,
       archive: emptyArchive
     };
-  }
-
-  private async persistChunk(
-    chunkId: string,
-    seq: number,
-    codec: (typeof CHUNK_CODECS)[number],
-    events: WebBlackboxEvent[],
-    bytes: Uint8Array
-  ): Promise<void> {
-    const first = events[0];
-    const last = events[events.length - 1];
-    const hash = await sha256Hex(bytes);
-
-    const chunk: StoredChunk = {
-      sid: this.options.session.sid,
-      meta: {
-        chunkId,
-        seq,
-        tStart: first?.t ?? 0,
-        tEnd: last?.t ?? 0,
-        monoStart: first?.mono ?? 0,
-        monoEnd: last?.mono ?? 0,
-        eventCount: events.length,
-        byteLength: bytes.byteLength,
-        codec,
-        sha256: hash
-      },
-      bytes
-    };
-
-    await this.options.storage.putChunk(chunk);
   }
 
   private async buildIndexesFromChunks(chunks: StoredChunk[]): Promise<ExportIndexes> {
