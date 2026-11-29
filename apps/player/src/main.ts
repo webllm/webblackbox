@@ -94,7 +94,7 @@ import {
   writeStoredText
 } from "./lib/storage.js";
 import { compactText, shortUrl, truncateId } from "./lib/text.js";
-import { computeTriageStats, findFirstErrorEvent, findSlowestRequest } from "./lib/triage.js";
+import { buildSessionTriage, type SessionTriage } from "./lib/triage.js";
 import { PlayerShell, type PlayerShellProps } from "./shell.js";
 
 type TimelineFilter = "all" | "errors" | "network" | "storage" | "console";
@@ -222,6 +222,8 @@ type ScreenRecordingRecord = {
 };
 
 type ArchiveModel = {
+  triage: SessionTriage;
+  rawMonoByEventId: Map<string, number>;
   events: WebBlackboxEvent[];
   eventScopeById: Map<string, EventScope>;
   actionTimeline: ActionTimelineEntry[];
@@ -1636,7 +1638,7 @@ function showQuickTriagePanel(model: ArchiveModel, archiveName: string): void {
     return;
   }
 
-  const triage = computeTriageStats(model.events, model.waterfall, TRIAGE_SLOW_REQUEST_MS);
+  const triage = model.triage;
   const origin = player.archive.manifest.site.origin;
   refs.preflightMeta.textContent = `${archiveName} • ${formatMono(model.durationMono)} • ${origin}`;
   refs.preflightErrors.textContent = String(model.totals.errors);
@@ -3016,7 +3018,7 @@ function jumpToFirstError(): void {
     return;
   }
 
-  const firstError = findFirstErrorEvent(model.events);
+  const firstError = model.triage.firstError;
 
   if (!firstError) {
     setFeedback(i18n.messages.jumpNoErrorEvents);
@@ -3043,7 +3045,7 @@ function jumpToSlowestRequest(): void {
     return;
   }
 
-  const slowest = findSlowestRequest(model.waterfall);
+  const slowest = model.triage.slowestRequest;
 
   if (!slowest) {
     setFeedback(i18n.messages.jumpNoNetworkRequests);
@@ -3115,7 +3117,7 @@ function renderSummary(): void {
     (entry) => resolveRequestScope(model, entry.reqId) === "main"
   ).length;
   const visibleNetworkIframeCount = Math.max(0, visibleRequestCount - visibleNetworkMainCount);
-  const triage = computeTriageStats(model.events, model.waterfall, TRIAGE_SLOW_REQUEST_MS);
+  const triage = model.triage;
 
   const compareDelta = state.compareSummary
     ? `<div class="pill">${escapeHtml(
@@ -3684,7 +3686,8 @@ function renderEventDetails(): void {
       scope: resolveEventScope(model, selected),
       cdpSession: selected.cdp ?? null,
       frame: selected.frame ?? null,
-      event: selected
+      playbackOffsetMs: selected.mono - model.minMono,
+      event: { ...selected, mono: model.rawMonoByEventId.get(selected.id) ?? selected.mono }
     },
     null,
     2
@@ -4859,6 +4862,8 @@ function buildArchiveModel(player: WebBlackboxPlayer): ArchiveModel {
   const progressMarkers = buildProgressMarkers(events, minMono, maxMono);
 
   return {
+    triage: buildSessionTriage(events, waterfall, TRIAGE_SLOW_REQUEST_MS),
+    rawMonoByEventId: timeNormalization.rawMonoByEventId,
     events,
     eventScopeById,
     actionTimeline,
