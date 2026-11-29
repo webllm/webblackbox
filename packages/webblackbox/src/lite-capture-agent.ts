@@ -1,5 +1,6 @@
 import {
   DEFAULT_CAPTURE_POLICY,
+  safeKeyMetadata,
   sanitizeUrlForPrivacy,
   type CapturePolicy
 } from "@webblackbox/protocol";
@@ -454,8 +455,7 @@ export class LiteCaptureAgent {
         }
 
         this.queueEvent("keydown", {
-          key: event.key,
-          code: event.code,
+          ...safeKeyMetadata(event.key, event.code),
           repeat: event.repeat,
           altKey: event.altKey,
           ctrlKey: event.ctrlKey,

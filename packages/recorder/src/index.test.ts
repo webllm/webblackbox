@@ -83,6 +83,24 @@ function createRawEvent(overrides: Partial<RawRecorderEvent> = {}): RawRecorderE
 }
 
 describe("recorder", () => {
+  it("removes typed keys and physical codes while preserving navigation keys", () => {
+    const recorder = new WebBlackboxRecorder({
+      ...TEST_CONFIG,
+      capturePolicy: DEFAULT_CAPTURE_POLICY
+    });
+    const data = (key: string, code: string) =>
+      recorder.ingest(
+        createRawEvent({
+          rawType: "keydown",
+          payload: { key, code, repeat: false }
+        })
+      ).event?.data;
+    expect(data("a", "KeyA")).toEqual({ repeat: false });
+    expect(data("Dead", "Quote")).toEqual({ repeat: false });
+    expect(data("Tab", "KeyA")).toEqual({ key: "Tab", repeat: false });
+    expect(data("Enter", "NumpadEnter")).toMatchObject({ key: "Enter", code: "NumpadEnter" });
+  });
+
   it("redacts configured sensitive headers", () => {
     const payload = {
       headers: {

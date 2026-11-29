@@ -151,3 +151,16 @@ function safeDecodeURIComponent(value: string): string {
     return value;
   }
 }
+
+/** Printable keys and physical key codes can both reconstruct typed text. */
+export function safeKeyMetadata(key: unknown, code: unknown): { key?: string; code?: string } {
+  if (
+    typeof key !== "string" ||
+    !/^(?:Enter|Tab|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2]))$/.test(
+      key
+    )
+  ) {
+    return {};
+  }
+  return code === key || (key === "Enter" && code === "NumpadEnter") ? { key, code } : { key };
+}

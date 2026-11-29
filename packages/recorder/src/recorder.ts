@@ -1,6 +1,7 @@
 import {
   DEFAULT_CAPTURE_POLICY,
   EventIdFactory,
+  safeKeyMetadata,
   type CapturePolicy,
   type FreezeReason,
   type PrivacyClassification,
@@ -60,7 +61,12 @@ export class WebBlackboxRecorder {
       return {};
     }
 
-    const redactedPayload = redactPayload(normalized.payload, this.config.redaction);
+    let payload = normalized.payload;
+    if (normalized.eventType === "user.keydown" && payload && typeof payload === "object") {
+      const { key, code, ...metadata } = payload as Record<string, unknown>;
+      payload = { ...metadata, ...safeKeyMetadata(key, code) };
+    }
+    const redactedPayload = redactPayload(payload, this.config.redaction);
     const privacy = classifyPrivacy(
       normalized.eventType,
       redactedPayload,
