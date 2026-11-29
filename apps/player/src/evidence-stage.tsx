@@ -47,8 +47,12 @@ function requestLabel(event: WebBlackboxEvent, m: Messages) {
 
 function nodeLabel(event: WebBlackboxEvent, m: Messages): string {
   switch (event.type) {
-    case "network.request":
-      return requestLabel(event, m);
+    case "network.request": {
+      const redirect = asRecord(asRecord(event.data)?.redirectResponse);
+      return typeof redirect?.status === "number"
+        ? "HTTP " + redirect.status + " → " + requestLabel(event, m)
+        : requestLabel(event, m);
+    }
     case "network.response": {
       const { status } = extractNetworkResponseSummary(event.data);
       return status === null ? m.evidenceMissingStatus : "HTTP " + status;
@@ -138,9 +142,15 @@ export function EvidenceStage({
     [triage, minMono, eventById, m]
   );
   const ids = item
-    ? [...new Set([item.triggerId, item.requestEventId, item.responseId, item.eventId])].filter(
-        (id): id is string => id !== null
-      )
+    ? [
+        ...new Set([
+          item.triggerId,
+          ...(item.redirectRequestIds ?? []),
+          item.requestEventId,
+          item.responseId,
+          item.eventId
+        ])
+      ].filter((id): id is string => id !== null)
     : [];
   const caption =
     item?.kind === "activity"

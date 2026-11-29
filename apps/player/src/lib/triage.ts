@@ -14,6 +14,7 @@ export type EvidenceItem = {
   eventId: string;
   triggerId: string | null;
   requestEventId: string | null;
+  redirectRequestIds?: string[];
   responseId: string | null;
   reqId: string | null;
   actId: string | null;
@@ -98,6 +99,19 @@ export function buildSessionTriage(
     if (entry.durationMs >= slowRequestMs) slowRequests++;
   }
 
+  const scopedRequestIds = new Map<string, string>();
+  const redirectParents = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.recordedRequestId) {
+      for (const eventId of entry.eventIds) scopedRequestIds.set(eventId, entry.reqId);
+    }
+    for (const redirect of entry.redirects ?? []) {
+      redirectParents.set(redirect.nextRequestEventId, redirect.requestEventId);
+    }
+  }
+  const requestIdOf = (event: WebBlackboxEvent) =>
+    scopedRequestIds.get(event.id) ?? extractRequestId(event);
+  const requestAtEvent = new Map<string, WebBlackboxEvent>();
   const triggers = new Map<string, WebBlackboxEvent | null>();
   const requests = new Map<string, RequestEvidence>();
   const latestRequestForAction = new Map<string, WebBlackboxEvent>();
@@ -116,7 +130,7 @@ export function buildSessionTriage(
 
     if (!["network.request", "network.response", "network.failed"].includes(event.type)) continue;
     latestNetwork = event;
-    const reqId = extractRequestId(event);
+    const reqId = requestIdOf(event);
     if (!reqId) continue;
     let bucket = requests.get(reqId);
     if (!bucket) {
@@ -130,29 +144,40 @@ export function buildSessionTriage(
     bucket.origin.tgt ??= event.tgt;
 
     if (event.type === "network.request") {
-      if (bucket.request) bucket.ambiguous = true;
+      if (bucket.request && redirectParents.get(event.id) !== bucket.request.id)
+        bucket.ambiguous = true;
       bucket.request = event;
+      bucket.response = bucket.failure = undefined;
       if (event.ref?.act) latestRequestForAction.set(event.ref.act, event);
     } else if (event.type === "network.response") {
       bucket.response = event;
     } else {
       bucket.failure = event;
     }
+    if (bucket.request) requestAtEvent.set(event.id, bucket.request);
   }
 
   function item(event: WebBlackboxEvent, kind: EvidenceKind): EvidenceItem {
     const isNetwork = event.type.startsWith("network.");
-    const reqId = isNetwork ? extractRequestId(event) : null;
+    const reqId = isNetwork ? requestIdOf(event) : null;
     const bucket = reqId ? requests.get(reqId) : undefined;
-    const request =
-      bucket && !bucket.ambiguous && bucket.request && bucket.request.mono <= event.mono
-        ? bucket.request
-        : undefined;
-    const act = (isNetwork ? request : event)?.ref?.act;
+    const request = bucket && !bucket.ambiguous ? requestAtEvent.get(event.id) : undefined;
+    const redirectRequestIds: string[] = [];
+    const visited = new Set<string>();
+    let first = request;
+    while (first && !visited.has(first.id)) {
+      visited.add(first.id);
+      const parentId = redirectParents.get(first.id);
+      const parent = parentId ? requestAtEvent.get(parentId) : undefined;
+      if (!parent || parent === first || parent.mono > first.mono || visited.has(parent.id)) break;
+      redirectRequestIds.push(parent.id);
+      first = parent;
+    }
+    const act = (isNetwork ? first : event)?.ref?.act;
     const candidate = act ? triggers.get(act) : null;
     const trigger =
       candidate &&
-      candidate.mono <= (request ?? event).mono &&
+      candidate.mono <= (first ?? event).mono &&
       compatible(candidate, bucket?.origin ?? event)
         ? candidate
         : null;
@@ -169,6 +194,7 @@ export function buildSessionTriage(
       actId: trigger?.ref?.act ?? null,
       triggerId: trigger?.id ?? null,
       requestEventId: request?.id ?? null,
+      ...(redirectRequestIds.length && { redirectRequestIds: redirectRequestIds.reverse() }),
       responseId:
         !bucket?.ambiguous &&
         response &&
@@ -211,7 +237,7 @@ export function buildSessionTriage(
     ? latestRequestForAction.get(latestAction.ref.act)
     : undefined;
   if (latestAction && recentRequest) {
-    const bucket = requests.get(extractRequestId(recentRequest) ?? "");
+    const bucket = requests.get(requestIdOf(recentRequest) ?? "");
     if (
       bucket &&
       !bucket.ambiguous &&

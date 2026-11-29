@@ -588,6 +588,91 @@ describe("WebBlackboxPlayer", () => {
     }
   });
 
+  it("links CDP redirects to the final request without mixing identical wire IDs from other frames", async () => {
+    const zip = await JSZip.loadAsync(await createFixtureArchive());
+    const rows: WebBlackboxEvent[] = [];
+    function add(
+      frame: string | undefined,
+      type: WebBlackboxEvent["type"],
+      data: unknown,
+      act = "click"
+    ) {
+      const id = "e" + rows.length;
+      rows.push({
+        v: 1,
+        id,
+        sid: "S",
+        tab: 1,
+        mono: rows.length,
+        t: 1000 + rows.length,
+        frame,
+        type,
+        data,
+        ref: { req: "R", act }
+      });
+      return id;
+    }
+    const first = add("main", "network.request", {
+      request: { url: "/start", method: "POST", postData: "initial-body" }
+    });
+    add("child", "network.request", { request: { url: "/child", method: "GET" } });
+    const second = add(
+      "main",
+      "network.request",
+      { request: { url: "/mid", method: "GET" }, redirectResponse: { url: "/start", status: 303 } },
+      "later"
+    );
+    const last = add(
+      "main",
+      "network.request",
+      { request: { url: "/save", method: "GET" }, redirectResponse: { url: "/mid", status: 307 } },
+      "later"
+    );
+    const outcome = add(
+      "main",
+      "network.response",
+      { response: { url: "/save", status: 503 } },
+      "later"
+    );
+    add("child", "network.response", { response: { url: "/child", status: 200 } });
+    add(undefined, "network.failed", {});
+    zip.file("events/chunk-000001.ndjson", rows.map((e) => JSON.stringify(e)).join("\n"));
+    zip.file("index/req.json", "[]");
+    await writeIntegrityManifest(zip);
+    const player = await WebBlackboxPlayer.open(await zip.generateAsync({ type: "uint8array" }));
+    const entries = player.getNetworkWaterfall();
+    expect(entries).toHaveLength(3);
+    const saved = entries.find((e) => e.url === "/save")!;
+    expect(saved).toMatchObject({
+      recordedRequestId: "R",
+      method: "GET",
+      status: 503,
+      actionId: "click",
+      failed: false,
+      redirects: [
+        { requestEventId: first, nextRequestEventId: second, status: 303, url: "/start" },
+        { requestEventId: second, nextRequestEventId: last, status: 307, url: "/mid" }
+      ]
+    });
+    expect(saved.requestBodyText).toBeUndefined();
+    expect(player.getRequestEvents(saved.reqId).map((e) => e.id)).toEqual([
+      first,
+      second,
+      last,
+      outcome
+    ]);
+    expect(player.getRequestEvents("R")).toHaveLength(rows.length);
+    const range = { monoStart: 4, monoEnd: 4 };
+    expect(player.getNetworkWaterfall(range)[0]?.reqId).toBe(saved.reqId);
+    expect(player.query({ requestId: saved.reqId, range }).map((e) => e.id)).toEqual([outcome]);
+    const cold = await WebBlackboxPlayer.open(await zip.generateAsync({ type: "uint8array" }));
+    expect(cold.getNetworkWaterfall(range)[0]?.reqId).toBe(saved.reqId);
+    expect(player.generateCurl(saved.reqId)).toContain("/save");
+    expect(entries.find((e) => e.url === "/child")).toMatchObject({ status: 200, failed: false });
+    expect(entries.find((e) => e.failed)?.eventIds).toHaveLength(1);
+    expect(player.generateBugReport()).toContain("/save -> 503");
+  });
+
   it("builds network waterfall and export helpers", async () => {
     const bytes = await createRichFixtureArchive();
     const player = await WebBlackboxPlayer.open(bytes);

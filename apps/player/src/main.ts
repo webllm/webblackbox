@@ -4940,6 +4940,15 @@ function buildArchiveModel(player: WebBlackboxPlayer): ArchiveModel {
 
   for (const entry of waterfall) {
     waterfallByReqId.set(entry.reqId, entry);
+    if (entry.recordedRequestId) {
+      requestScopeByReqId.delete(entry.recordedRequestId);
+      for (const id of entry.eventIds) {
+        requestScopeByReqId.set(
+          entry.reqId,
+          mergeEventScopes(requestScopeByReqId.get(entry.reqId), eventScopeById.get(id) ?? "main")
+        );
+      }
+    }
   }
 
   const actionSpanById = new Map(derived.actionSpans.map((span) => [span.actId, span]));

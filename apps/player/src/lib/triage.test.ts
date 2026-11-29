@@ -65,6 +65,35 @@ describe("archive evidence", () => {
     expect(triage.findings.map((f) => f.eventId)).toEqual(["response", "background"]);
   });
 
+  it("retains the initiating click and each recorded redirect as the response crosses a later action", () => {
+    const events = [
+      event("click", "user.click", 0, { act: "A" }),
+      event("one", "network.request", 1, { act: "A", req: "R" }),
+      event("later", "user.click", 2, { act: "B" }),
+      event(
+        "two",
+        "network.request",
+        3,
+        { act: "B", req: "R" },
+        { request: { url: "/save" }, redirectResponse: { status: 302 } }
+      ),
+      event("503", "network.response", 4, { act: "B", req: "R" }, { status: 503 })
+    ];
+    const row = {
+      ...entry("R", 503),
+      redirects: [{ requestEventId: "one", nextRequestEventId: "two", status: 302 }]
+    };
+    expect(buildSessionTriage(events, [row], 1000).primary).toMatchObject({
+      triggerId: "click",
+      actId: "A",
+      redirectRequestIds: ["one"],
+      requestEventId: "two",
+      eventId: "503",
+      reqId: "R"
+    });
+    expect(buildSessionTriage(events, [entry("R", 503)], 1000).primary?.requestEventId).toBeNull();
+  });
+
   it("counts distinct requests and JS exceptions and preserves both raw failure anchors", () => {
     const js = event("js", "error.unhandledrejection", 5, { act: "A" });
     const events = [

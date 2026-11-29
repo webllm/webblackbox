@@ -36,6 +36,30 @@ export async function prepareEvidenceFixtures(dir) {
     }; window.ready=true;</script>`
   );
   await writeSyntheticArchive(dir, "metadata", [{ id: "meta", type: "meta.config" }]);
+  await writeSyntheticArchive(dir, "redirect", [
+    { id: "click", type: "user.click", ref: { act: "A" } },
+    {
+      id: "start",
+      type: "network.request",
+      ref: { req: "R", act: "A" },
+      data: { request: { method: "POST", url: "/old" } }
+    },
+    {
+      id: "target",
+      type: "network.request",
+      ref: { req: "R" },
+      data: {
+        redirectResponse: { url: "/old", status: 303 },
+        request: { method: "GET", url: "/save" }
+      }
+    },
+    {
+      id: "final",
+      type: "network.response",
+      ref: { req: "R" },
+      data: { response: { url: "/save", status: 503 } }
+    }
+  ]);
   await writeSyntheticArchive(dir, "retry", [
     { id: "click", type: "user.click", ref: { act: "save" } },
     {
@@ -307,6 +331,15 @@ export async function verifyEvidenceWorkflows({
   await at("auth");
   assert.deepEqual(await chainIds(), ["click", "r1", "auth"]);
   assert.equal((await detail()).event.data.status, 401);
+  await selectFile("redirect");
+  await at("final");
+  assert.deepEqual(await chainIds(), ["click", "start", "target", "final"]);
+  assert.match(
+    await client.evaluate('document.getElementById("evidence-title").textContent'),
+    /GET \/save.*503/
+  );
+  await click('[data-evidence-event="target"]');
+  assert.equal((await detail()).event.data.redirectResponse.status, 303);
   await selectFile("metadata");
   await until(
     'document.getElementById("evidence-title")?.textContent.includes("元数据")',

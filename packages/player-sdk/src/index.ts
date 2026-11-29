@@ -204,6 +204,15 @@ export type SensitiveDataPreview = {
 /** Normalized request waterfall entry. */
 export type NetworkWaterfallEntry = {
   reqId: string;
+  /** Native request ID when multiple recording scopes reused it. */
+  recordedRequestId?: string;
+  /** Each redirect response is recorded on the next CDP request event. */
+  redirects?: Array<{
+    requestEventId: string;
+    nextRequestEventId: string;
+    url?: string;
+    status: number;
+  }>;
   url: string;
   method: string;
   status?: number;
@@ -511,6 +520,8 @@ export class WebBlackboxPlayer {
 
   private allDerivedCache: PlayerDerivedView | null = null;
 
+  private networkScopes: ReturnType<typeof indexNetworkScopes> | null = null;
+
   private allNetworkWaterfallCache: NetworkWaterfallEntry[] | null = null;
 
   private allStorageTimelineCache: StorageTimelineEntry[] | null = null;
@@ -676,7 +687,12 @@ export class WebBlackboxPlayer {
     const types = query.types ? new Set(query.types) : null;
     const levels = query.levels ? new Set(query.levels) : null;
     const text = query.text?.trim().toLowerCase();
-    const indexedRequestIds = query.requestId ? this.requestToEventIds.get(query.requestId) : null;
+    const scope = query.requestId?.startsWith("wb-scope:")
+      ? this.getNetworkScopes().byKey.get(query.requestId)
+      : undefined;
+    const rawRequestId = scope?.raw ?? query.requestId;
+    const indexedRequestIds =
+      scope?.events ?? (rawRequestId ? this.requestToEventIds.get(rawRequestId) : null);
     const requestedIds = query.requestId && indexedRequestIds ? new Set(indexedRequestIds) : null;
     const textCandidateIds = text ? collectInvertedCandidateIds(this.inverted, text) : null;
     const candidateIds = intersectCandidateIds(requestedIds, textCandidateIds);
@@ -706,7 +722,7 @@ export class WebBlackboxPlayer {
         return false;
       }
 
-      if (query.requestId && extractRequestId(event) !== query.requestId) {
+      if (rawRequestId && extractRequestId(event) !== rawRequestId) {
         return false;
       }
 
@@ -1055,6 +1071,10 @@ export class WebBlackboxPlayer {
     const requestById = new Map(
       this.getNetworkWaterfall(range).map((entry) => [entry.reqId, entry])
     );
+    const qualified = new Map<string, string>();
+    for (const entry of requestById.values()) {
+      if (entry.recordedRequestId) for (const id of entry.eventIds) qualified.set(id, entry.reqId);
+    }
     const screenshots = this.query({
       range,
       types: ["screen.screenshot"]
@@ -1066,7 +1086,11 @@ export class WebBlackboxPlayer {
         .map((eventId) => scopedById.get(eventId))
         .filter((event): event is WebBlackboxEvent => Boolean(event));
       const requestIds = [
-        ...new Set(spanEvents.map((event) => extractRequestId(event)).filter(isNonEmptyString))
+        ...new Set(
+          spanEvents
+            .map((event) => qualified.get(event.id) ?? extractRequestId(event))
+            .filter(isNonEmptyString)
+        )
       ];
       const requests = requestIds
         .map((reqId) => requestById.get(reqId))
@@ -1155,6 +1179,27 @@ export class WebBlackboxPlayer {
     });
   }
 
+  private getNetworkScopes(allNetworkEvents?: WebBlackboxEvent[]) {
+    if (this.networkScopes) return this.networkScopes;
+    if (!allNetworkEvents) {
+      allNetworkEvents = [];
+      for (const chunk of this.eventChunks) {
+        // Scope identities span the reader's loaded chunks. A bounded query still
+        // reports parse errors only for chunks that its own time range actually reads.
+        let events: WebBlackboxEvent[];
+        try {
+          events = this.getChunkEvents(chunk);
+        } catch {
+          continue;
+        }
+        for (const event of events)
+          if (NETWORK_EVENT_TYPES.has(event.type)) allNetworkEvents.push(event);
+      }
+    }
+    this.networkScopes = indexNetworkScopes(allNetworkEvents);
+    return this.networkScopes;
+  }
+
   /** Returns normalized network waterfall entries sorted by start time. */
   public getNetworkWaterfall(range?: PlayerRange): NetworkWaterfallEntry[] {
     if (isRangeUnbounded(range) && this.allNetworkWaterfallCache) {
@@ -1162,13 +1207,23 @@ export class WebBlackboxPlayer {
     }
 
     const scoped = this.query({ range }).filter((event) => NETWORK_EVENT_TYPES.has(event.type));
-    const buckets = collectNetworkBuckets(scoped);
-
-    const waterfall = buckets
-      .map((bucket) => toNetworkEntry(bucket))
-      .sort(
-        (left, right) => left.startMono - right.startMono || left.reqId.localeCompare(right.reqId)
-      );
+    if (!scoped.length) return [];
+    const scopes = this.getNetworkScopes(isRangeUnbounded(range) ? scoped : undefined);
+    const groups = new Map<string, WebBlackboxEvent[]>();
+    for (const event of scoped) {
+      const id = scopes.byEvent.get(event.id) ?? extractRequestId(event);
+      if (!id) continue;
+      const group = groups.get(id);
+      if (group) group.push(event);
+      else groups.set(id, [event]);
+    }
+    const waterfall = Array.from(groups, ([id, events]) => {
+      const bucket = buildNetworkBucket(id, events);
+      bucket.recordedRequestId = scopes.byKey.get(id)?.raw;
+      return toNetworkEntry(bucket);
+    }).sort(
+      (left, right) => left.startMono - right.startMono || left.reqId.localeCompare(right.reqId)
+    );
 
     if (isRangeUnbounded(range)) {
       this.allNetworkWaterfallCache = waterfall;
@@ -1874,6 +1929,8 @@ export function getDefaultPlayerStatus(): PlayerStatus {
 
 type MutableNetworkBucket = {
   reqId: string;
+  recordedRequestId?: string;
+  redirects?: NetworkWaterfallEntry["redirects"];
   events: WebBlackboxEvent[];
   request?: WebBlackboxEvent;
   response?: WebBlackboxEvent;
@@ -1887,26 +1944,87 @@ type MutableNetworkBucket = {
   actionId?: string;
 };
 
-function collectNetworkBuckets(events: WebBlackboxEvent[]): MutableNetworkBucket[] {
-  const buckets = new Map<string, MutableNetworkBucket>();
-
-  for (const event of events) {
-    const reqId = extractRequestId(event);
-
-    if (!reqId) {
-      continue;
+// A missing frame/session is compatible with one known origin. Once different origins
+// share a wire ID, only attach partially scoped events when they have a single match.
+function networkScopeGroups(events: WebBlackboxEvent[]): Map<string, WebBlackboxEvent[]> | null {
+  const fields = (["sid", "tab", "cdp", "tgt", "frame"] as const).filter((field) => {
+    let first: string | number | undefined;
+    for (const event of events) {
+      const value = event[field];
+      if (value === undefined) continue;
+      if (first !== undefined && first !== value) return true;
+      first = value;
     }
+    return false;
+  });
+  if (!fields.length) return null;
+  const scopes = new Map<string, WebBlackboxEvent>();
+  const scopeKey = (event: WebBlackboxEvent) =>
+    JSON.stringify(fields.map((field) => [field, event[field]]));
+  for (const event of events) scopes.set(scopeKey(event), event);
+  const owners = new Map<string, string>();
+  for (const [key, sample] of scopes) {
+    if (fields.every((f) => sample[f] !== undefined)) continue;
+    const matches = [...scopes].filter(
+      ([other, candidate]) =>
+        other !== key &&
+        fields.every(
+          (f) =>
+            candidate[f] !== undefined && (sample[f] === undefined || sample[f] === candidate[f])
+        )
+    );
+    if (matches.length === 1) owners.set(key, matches[0]![0]);
+  }
+  const groups = new Map<string, WebBlackboxEvent[]>();
+  for (const event of events) {
+    const key = scopeKey(event);
+    const owner = owners.get(key) ?? key;
+    const group = groups.get(owner);
+    if (group) group.push(event);
+    else groups.set(owner, [event]);
+  }
+  return groups;
+}
 
-    const bucket = buckets.get(reqId) ?? {
-      reqId,
-      events: [],
-      startMono: event.mono,
-      endMono: event.mono,
-      startWallTime: event.t,
-      endWallTime: event.t
-    };
+function indexNetworkScopes(events: WebBlackboxEvent[]) {
+  const byKey = new Map<string, { raw: string; events: Set<string> }>();
+  const byEvent = new Map<string, string>();
+  const requests = new Map<string, WebBlackboxEvent[]>();
+  for (const event of events) {
+    const id = extractRequestId(event);
+    if (!id) continue;
+    const group = requests.get(id);
+    if (group) group.push(event);
+    else requests.set(id, [event]);
+  }
+  for (const [id, group] of requests) {
+    const scopes = group.length > 1 ? networkScopeGroups(group) : null;
+    if (!scopes) continue;
+    for (const [origin, scoped] of scopes) {
+      let key = "wb-scope:" + JSON.stringify([id, origin]);
+      while (requests.has(key)) key = "wb-scope:" + key;
+      const eventIds = new Set(scoped.map((event) => event.id));
+      byKey.set(key, { raw: id, events: eventIds });
+      for (const eventId of eventIds) byEvent.set(eventId, key);
+    }
+  }
+  return { byKey, byEvent };
+}
 
-    bucket.events.push(event);
+function buildNetworkBucket(reqId: string, events: WebBlackboxEvent[]): MutableNetworkBucket {
+  if (events.some((event, index) => index > 0 && event.mono < events[index - 1]!.mono)) {
+    events.sort(compareEventsByMono);
+  }
+  const first = events[0]!;
+  const bucket: MutableNetworkBucket = {
+    reqId,
+    events,
+    startMono: first.mono,
+    endMono: first.mono,
+    startWallTime: first.t,
+    endWallTime: first.t
+  };
+  for (const event of events) {
     bucket.startMono = Math.min(bucket.startMono, event.mono);
     bucket.endMono = Math.max(bucket.endMono, event.mono);
     bucket.startWallTime = Math.min(bucket.startWallTime, event.t);
@@ -1916,8 +2034,31 @@ function collectNetworkBuckets(events: WebBlackboxEvent[]): MutableNetworkBucket
       bucket.actionId = event.ref.act;
     }
 
-    if (event.type === "network.request" && !bucket.request) {
-      bucket.request = event;
+    if (event.type === "network.request") {
+      if (!bucket.request) {
+        bucket.request = event;
+      } else {
+        const redirect = asRecord(asRecord(event.data)?.redirectResponse);
+        const status = asNumber(redirect?.status);
+        const url = asString(redirect?.url);
+        const previousUrl =
+          asString(asRecord(asRecord(bucket.request.data)?.request)?.url) ??
+          asString(asRecord(bucket.request.data)?.url);
+        if (
+          status !== undefined &&
+          [301, 302, 303, 307, 308].includes(status) &&
+          (!url || !previousUrl || url === previousUrl)
+        ) {
+          (bucket.redirects ??= []).push({
+            requestEventId: bucket.request.id,
+            nextRequestEventId: event.id,
+            url: url ?? previousUrl,
+            status
+          });
+          bucket.request = event;
+          bucket.response = bucket.finished = bucket.failed = bucket.body = undefined;
+        }
+      }
     }
 
     if (event.type === "network.response") {
@@ -1935,11 +2076,8 @@ function collectNetworkBuckets(events: WebBlackboxEvent[]): MutableNetworkBucket
     if (event.type === "network.body") {
       bucket.body = event;
     }
-
-    buckets.set(reqId, bucket);
   }
-
-  return [...buckets.values()];
+  return bucket;
 }
 
 function toNetworkEntry(bucket: MutableNetworkBucket): NetworkWaterfallEntry {
@@ -1990,6 +2128,8 @@ function toNetworkEntry(bucket: MutableNetworkBucket): NetworkWaterfallEntry {
 
   return {
     reqId: bucket.reqId,
+    ...(bucket.recordedRequestId && { recordedRequestId: bucket.recordedRequestId }),
+    ...(bucket.redirects && { redirects: bucket.redirects }),
     url,
     method,
     status,
