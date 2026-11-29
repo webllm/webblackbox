@@ -1,5 +1,6 @@
 import {
   DEFAULT_CAPTURE_POLICY,
+  NETWORK_HEADER_ALLOWLIST,
   sanitizeUrlForPrivacy,
   type CapturePolicy
 } from "@webblackbox/protocol";
@@ -16,20 +17,6 @@ const SAFE_SERIALIZE_MAX_DEPTH = 3;
 const SAFE_SERIALIZE_MAX_PROPERTIES = 24;
 const SAFE_SERIALIZE_MAX_STRING_CHARS = 1_200;
 const EMIT_FLUSH_MAX_EVENTS = 24;
-const NETWORK_HEADER_ALLOWLIST = new Set([
-  "accept",
-  "accept-language",
-  "cache-control",
-  "content-encoding",
-  "content-language",
-  "content-length",
-  "content-type",
-  "etag",
-  "expires",
-  "last-modified",
-  "pragma",
-  "vary"
-]);
 
 /** `window.postMessage` source tag used by injected lite capture hooks. */
 export const INJECTED_MESSAGE_SOURCE = "webblackbox-injected";

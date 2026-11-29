@@ -1,5 +1,20 @@
 import type { WebBlackboxEvent } from "./types.js";
 
+export const NETWORK_HEADER_ALLOWLIST = new Set([
+  "accept",
+  "accept-language",
+  "cache-control",
+  "content-encoding",
+  "content-language",
+  "content-length",
+  "content-type",
+  "etag",
+  "expires",
+  "last-modified",
+  "pragma",
+  "vary"
+]);
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)

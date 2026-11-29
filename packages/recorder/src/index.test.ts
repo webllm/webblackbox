@@ -101,6 +101,48 @@ describe("recorder", () => {
     expect(data("Enter", "NumpadEnter")).toMatchObject({ key: "Enter", code: "NumpadEnter" });
   });
 
+  it("projects nested network events onto the active metadata and header policy", () => {
+    const sample = {
+      requestId: "r1",
+      request: {
+        method: "POST",
+        url: "https://example.test/path?private=yes",
+        headers: { "X-Private": "private-header", "Content-Type": "text/plain" },
+        postData: "private-body",
+        postDataEntries: [{ bytes: "private-entry" }]
+      },
+      redirectResponse: { headersText: "private-redirect" }
+    };
+    for (const network of ["metadata", "headers-allowlist"] as const) {
+      const recorder = new WebBlackboxRecorder({
+        ...TEST_CONFIG,
+        capturePolicy: {
+          ...DEFAULT_CAPTURE_POLICY,
+          categories: { ...DEFAULT_CAPTURE_POLICY.categories, network }
+        }
+      });
+      const data = recorder.ingest(
+        createRawEvent({ source: "cdp", rawType: "Network.requestWillBeSent", payload: sample })
+      ).event?.data;
+      expect(data).toMatchObject({ requestId: "r1", request: { method: "POST" } });
+      expect(JSON.stringify(data)).not.toContain("private-");
+      expect(JSON.stringify(data).includes("Content-Type")).toBe(network === "headers-allowlist");
+      const frame = recorder.ingest(
+        createRawEvent({
+          source: "cdp",
+          rawType: "Network.webSocketFrameReceived",
+          payload: {
+            requestId: "r1",
+            response: { opcode: 1, payloadData: "private-frame" },
+            frame: { payloadLength: 13, payloadPreview: "private-frame" }
+          }
+        })
+      ).event?.data;
+      expect(frame).toMatchObject({ frame: { payloadLength: 13 } });
+      expect(JSON.stringify(frame)).not.toContain("private-frame");
+    }
+  });
+
   it("redacts configured sensitive headers", () => {
     const payload = {
       headers: {

@@ -2,6 +2,7 @@ import {
   DEFAULT_CAPTURE_POLICY,
   EventIdFactory,
   safeKeyMetadata,
+  NETWORK_HEADER_ALLOWLIST,
   type CapturePolicy,
   type FreezeReason,
   type PrivacyClassification,
@@ -65,6 +66,14 @@ export class WebBlackboxRecorder {
     if (normalized.eventType === "user.keydown" && payload && typeof payload === "object") {
       const { key, code, ...metadata } = payload as Record<string, unknown>;
       payload = { ...metadata, ...safeKeyMetadata(key, code) };
+    }
+    const networkMode = this.config.capturePolicy?.categories.network;
+    if (
+      normalized.eventType.startsWith("network.") &&
+      normalized.eventType !== "network.body" &&
+      networkMode !== "body-allowlist"
+    ) {
+      payload = networkMetadata(payload, networkMode === "headers-allowlist");
     }
     const redactedPayload = redactPayload(payload, this.config.redaction);
     const privacy = classifyPrivacy(
@@ -187,6 +196,70 @@ export class WebBlackboxRecorder {
 
     return nextEvent;
   }
+}
+
+// Project each transport's payload onto metadata before classifying it as redacted.
+const NETWORK_METADATA_FIELDS = new Set([
+  "reqId",
+  "requestId",
+  "streamId",
+  "loaderId",
+  "frameId",
+  "url",
+  "responseUrl",
+  "method",
+  "type",
+  "resourceType",
+  "phase",
+  "direction",
+  "eventType",
+  "timestamp",
+  "wallTime",
+  "duration",
+  "status",
+  "mimeType",
+  "protocol",
+  "encodedDataLength",
+  "postDataSize",
+  "dataSize",
+  "dataRedacted",
+  "ok",
+  "failed",
+  "redirected",
+  "canceled",
+  "blockedReason",
+  "fromDiskCache",
+  "fromServiceWorker",
+  "opcode",
+  "masked",
+  "mask",
+  "payloadLength",
+  "readyState"
+]);
+function networkMetadata(
+  value: unknown,
+  includeHeaders: boolean,
+  nested = false
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [name, entry] of Object.entries(asRecord(value) ?? {})) {
+    if (
+      NETWORK_METADATA_FIELDS.has(name) &&
+      ["string", "boolean", "number"].includes(typeof entry)
+    ) {
+      result[name] = entry;
+    } else if (!nested && ["request", "response", "redirectResponse", "frame"].includes(name)) {
+      result[name] = networkMetadata(entry, includeHeaders, true);
+    } else if (name === "headers" && includeHeaders) {
+      result.headers = Object.fromEntries(
+        Object.entries(asRecord(entry) ?? {}).filter(
+          ([header, text]) =>
+            NETWORK_HEADER_ALLOWLIST.has(header.toLowerCase()) && typeof text === "string"
+        )
+      );
+    }
+  }
+  return result;
 }
 
 function normalizeTabId(value: number): number {
