@@ -61,6 +61,7 @@ export const EXTENSION_MANIFEST_PROFILES = ["dev", "store-safe"];
 // and persistent host access comes from `<all_urls>`, so neither `cookies`
 // nor `activeTab` belongs in the dev/enterprise permission set.
 const DEV_PERMISSIONS = [
+  "alarms",
   "debugger",
   "downloads",
   "offscreen",
@@ -71,6 +72,7 @@ const DEV_PERMISSIONS = [
   "webRequest"
 ];
 const STORE_SAFE_PERMISSIONS = [
+  "alarms",
   "activeTab",
   "downloads",
   "offscreen",

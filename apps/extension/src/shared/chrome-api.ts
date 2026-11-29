@@ -23,6 +23,11 @@ export type PortLike = {
 };
 
 export type ChromeApi = {
+  alarms?: {
+    create(name: string, info: { when: number }): Promise<void>;
+    clear(name: string): Promise<boolean>;
+    onAlarm: { addListener(callback: (alarm: { name: string }) => void): void };
+  };
   action?: {
     setBadgeText(details: { text: string }): Promise<void>;
     setBadgeBackgroundColor(details: { color: string }): Promise<void>;

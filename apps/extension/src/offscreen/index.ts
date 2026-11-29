@@ -239,7 +239,7 @@ async function processPipelineRequest(message: OffscreenPipelineRequest): Promis
       throw new Error("Missing event payload for pipeline ingest.");
     }
 
-    await pipeline.ingest(message.event);
+    await pipeline.ingestBatch([message.event], { durable: true });
     return null;
   }
 
@@ -248,7 +248,7 @@ async function processPipelineRequest(message: OffscreenPipelineRequest): Promis
       return null;
     }
 
-    await pipeline.ingestBatch(message.events);
+    await pipeline.ingestBatch(message.events, { durable: true });
     return null;
   }
 

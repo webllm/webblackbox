@@ -85,6 +85,7 @@ export class EventChunker {
         chunkId: createChunkId(sequence),
         seq: sequence,
         ...eventTimeBounds(events),
+        lastEventId: events.at(-1)?.id,
         eventCount: events.length,
         byteLength: bytes.byteLength,
         codec: encoded.codec,

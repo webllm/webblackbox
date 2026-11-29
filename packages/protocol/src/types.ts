@@ -188,6 +188,8 @@ export type SessionMetadata = {
 export type ChunkTimeIndexEntry = {
   /** Older writers recorded only the first and last event timestamps. */
   bounds?: "extrema";
+  /** Resume an acknowledged batch after an interrupted persistence request. */
+  lastEventId?: string;
   chunkId: string;
   seq: number;
   tStart: number;

@@ -1267,6 +1267,24 @@ describe("pipeline", () => {
     });
   });
 
+  it("resumes a durable batch after a partial write or an undelivered acknowledgement", async () => {
+    const storage = new MemoryPipelineStorage();
+    const options = { session: SESSION, storage, maxChunkBytes: 1 };
+    const first = new FlightRecorderPipeline(options);
+    await first.start();
+    const put = storage.putChunk.bind(storage);
+    vi.spyOn(storage, "putChunk")
+      .mockImplementationOnce(put)
+      .mockRejectedValueOnce(new Error("disk busy"));
+    const events = [1, 2, 3].map((i) => createEvent("E-" + i, "user.click", i));
+    await expect(first.ingestBatch(events, { durable: true })).rejects.toThrow("disk busy");
+    await first.ingestBatch(events, { durable: true });
+    const restored = new FlightRecorderPipeline(options);
+    await restored.start();
+    await restored.ingestBatch(events, { durable: true });
+    expect(await readStoredEventIds(storage, SESSION.sid)).toEqual(["E-1", "E-2", "E-3"]);
+  });
+
   it("retries the same finalized chunk after a storage write fails", async () => {
     const storage = new MemoryPipelineStorage();
     const pipeline = new FlightRecorderPipeline({ storage, session: SESSION });

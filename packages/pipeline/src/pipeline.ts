@@ -97,6 +97,7 @@ export class FlightRecorderPipeline {
   private readonly chunker: EventChunker;
   private writes: Promise<void> = Promise.resolve();
   private unwrittenChunk?: StoredChunk;
+  private lastCommittedEventId?: string;
   private readonly chunkCodec: (typeof CHUNK_CODECS)[number];
 
   public constructor(private readonly options: FlightRecorderPipelineOptions) {
@@ -107,10 +108,9 @@ export class FlightRecorderPipeline {
   }
 
   public async start(): Promise<void> {
-    const lastSequence =
-      (await this.options.storage.getLatestChunkMeta(this.options.session.sid))?.seq ?? 0;
-
-    this.chunker.restoreSequence(lastSequence);
+    const lastChunk = await this.options.storage.getLatestChunkMeta(this.options.session.sid);
+    this.lastCommittedEventId = lastChunk?.lastEventId;
+    this.chunker.restoreSequence(lastChunk?.seq ?? 0);
     await this.options.storage.putSession(this.options.session);
   }
 
@@ -118,12 +118,22 @@ export class FlightRecorderPipeline {
     return this.ingestBatch([event]);
   }
 
-  public async ingestBatch(events: WebBlackboxEvent[]): Promise<void> {
+  public async ingestBatch(
+    events: WebBlackboxEvent[],
+    options: { durable?: boolean } = {}
+  ): Promise<void> {
     for (const event of events) assertPrivacyClassifiedEvent(event);
     await this.enqueueWrite(async () => {
-      for (const event of events) {
-        await this.storeFinalizedChunk(await this.chunker.append(event));
+      // A sender may retry the same batch after the write committed but its reply was lost.
+      if (options.durable) await this.storeFinalizedChunk(await this.chunker.flush());
+      const resume =
+        options.durable && this.lastCommittedEventId
+          ? events.findIndex((event) => event.id === this.lastCommittedEventId) + 1
+          : 0;
+      for (let position = resume; position < events.length; position++) {
+        await this.storeFinalizedChunk(await this.chunker.append(events[position]!));
       }
+      if (options.durable) await this.storeFinalizedChunk(await this.chunker.flush());
     });
   }
 
@@ -136,8 +146,7 @@ export class FlightRecorderPipeline {
   private enqueueWrite(task: () => Promise<void>): Promise<void> {
     const next = this.writes.then(async () => {
       if (this.unwrittenChunk) {
-        await this.options.storage.putChunk(this.unwrittenChunk);
-        this.unwrittenChunk = undefined;
+        await this.writePendingChunk(this.unwrittenChunk);
       }
       await task();
     });
@@ -148,7 +157,12 @@ export class FlightRecorderPipeline {
   private async storeFinalizedChunk(chunk: FinalizedChunk | null): Promise<void> {
     if (!chunk) return;
     this.unwrittenChunk = { sid: this.options.session.sid, meta: chunk.meta, bytes: chunk.bytes };
-    await this.options.storage.putChunk(this.unwrittenChunk);
+    await this.writePendingChunk(this.unwrittenChunk);
+  }
+
+  private async writePendingChunk(chunk: StoredChunk): Promise<void> {
+    await this.options.storage.putChunk(chunk);
+    this.lastCommittedEventId = chunk.meta.lastEventId;
     this.unwrittenChunk = undefined;
   }
 
@@ -437,6 +451,7 @@ export class FlightRecorderPipeline {
           meta: {
             ...chunk.meta,
             ...eventTimeBounds(filtered),
+            lastEventId: filtered.at(-1)?.id,
             eventCount: filtered.length,
             byteLength: bytes.byteLength,
             codec: encoded.codec,

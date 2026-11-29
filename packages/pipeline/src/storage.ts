@@ -546,6 +546,46 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
     });
   }
 
+  public async listSessions(): Promise<SessionMetadata[]> {
+    const rows = await this.getAll<SessionRow>("sessions");
+    return Promise.all(rows.map((row) => this.readMetadata(row)));
+  }
+
+  public async getStoredSessionStats(sid: string) {
+    const db = await this.db();
+    return runTransaction(
+      db,
+      "chunks",
+      "readonly",
+      (store) =>
+        new Promise<{ eventCount: number; sizeBytes: number; lastEventAt: number }>(
+          (resolve, reject) => {
+            const stats = { eventCount: 0, sizeBytes: 0, lastEventAt: 0 };
+            const request = store.indexNames.contains(CHUNKS_BY_SID_SEQ_INDEX)
+              ? store
+                  .index(CHUNKS_BY_SID_SEQ_INDEX)
+                  .openCursor(IDBKeyRange.bound([sid, 0], [sid, Number.MAX_SAFE_INTEGER]))
+              : store.openCursor();
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+              const cursor = request.result;
+              if (!cursor) {
+                resolve(stats);
+                return;
+              }
+              const chunk = (cursor.value as ChunkRow).value;
+              if (chunk.sid === sid) {
+                stats.eventCount += chunk.meta.eventCount;
+                stats.sizeBytes += chunk.meta.byteLength;
+                stats.lastEventAt = Math.max(stats.lastEventAt, chunk.meta.tEnd);
+              }
+              cursor.continue();
+            };
+          }
+        )
+    );
+  }
+
   public async getSession(sid: string): Promise<SessionMetadata | undefined> {
     const row = await this.get<SessionRow>("sessions", sid);
     return row && this.readMetadata(row);

@@ -28,6 +28,7 @@ import {
   WebBlackboxRecorder
 } from "@webblackbox/recorder";
 
+import { getRecordingStorage } from "../shared/recording-storage.js";
 import { getChromeApi, type PortLike } from "../shared/chrome-api.js";
 import {
   PORT_NAMES,
@@ -88,6 +89,14 @@ import {
   parseStorageSnapshotMeta,
   type LocalStorageSnapshotMode
 } from "./storage-snapshot.js";
+
+type StoredRecording = SessionMetadata & {
+  recorderConfig?: typeof DEFAULT_RECORDER_CONFIG;
+  eventCount?: number;
+  errorCount?: number;
+  sizeBytes?: number;
+  budgetAlertCount?: number;
+};
 
 type SessionRuntime = {
   sid: string;
@@ -356,6 +365,8 @@ const pendingOffscreenRequests = new Map<
     timeout: ReturnType<typeof setTimeout>;
   }
 >();
+const pendingStops = new Map<string, Promise<void>>();
+let openingOffscreen: Promise<void> | undefined;
 const offscreenSessionRecovery = new Map<string, Promise<void>>();
 let offscreenRequestSeq = 0;
 let freezeBadgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -433,7 +444,7 @@ const ACTIVE_SESSION_STORAGE_KEY = "webblackbox.runtime.sessions";
 const SESSION_ANNOTATIONS_STORAGE_KEY = "webblackbox.runtime.sessionAnnotations";
 const EXPORT_AUDIT_STORAGE_KEY = "webblackbox.audit.exports";
 const EXPORT_AUDIT_MAX_EVENTS = 200;
-const STOPPED_SESSION_TTL_MS = 10 * 60_000;
+const EXPIRY_ALARM_PREFIX = "recording-expiry:";
 const ACTION_SCREENSHOT_RAW_TYPES = new Set(["click", "dblclick", "submit", "marker"]);
 const STOP_DRAIN_CONTENT_RAW_TYPES = new Set([
   "snapshot",
@@ -456,7 +467,23 @@ const SCREEN_RECORDING_OFFSCREEN_SOURCE = "tab";
 
 console.info("[WebBlackbox] service worker booted");
 
-void restoreRuntimeState();
+let restoring: Promise<void> | undefined;
+function ensureRestored(): Promise<void> {
+  return (restoring ??= restoreRuntimeState().catch((error) => {
+    restoring = undefined;
+    throw error;
+  }));
+}
+void ensureRestored().catch((error) =>
+  console.error("[WebBlackbox] recording recovery failed", error)
+);
+chromeApi?.alarms?.onAlarm.addListener((alarm) => {
+  if (!alarm.name.startsWith(EXPIRY_ALARM_PREFIX)) return;
+  void ensureRestored().then(() => {
+    const runtime = sessionsBySid.get(alarm.name.slice(EXPIRY_ALARM_PREFIX.length));
+    if (runtime?.stoppedAt) scheduleStoppedRuntimeCleanup(runtime);
+  });
+});
 
 chromeApi?.runtime?.onInstalled.addListener(() => {
   void setIdleBadge();
@@ -645,6 +672,7 @@ async function handleInboundMessage(
   senderTabId?: number,
   senderFrameId?: number
 ): Promise<unknown> {
+  await ensureRestored();
   if (message.kind === "ui.start") {
     const tabId = await resolveUiActionTabId(message.tabId);
 
@@ -826,12 +854,8 @@ async function deleteSessionBySid(sid: string): Promise<void> {
     await stopSession(runtime.tabId);
   }
 
+  await pendingStops.get(sid);
   await disposeStoppedSession(runtime);
-
-  if (sessionAnnotations.delete(sid)) {
-    await persistSessionAnnotations().catch(() => undefined);
-    pushSessionList();
-  }
 }
 
 async function startSession(
@@ -882,85 +906,11 @@ async function startSession(
     tags: [...annotation.tags]
   };
 
-  const recorderPlugins = createDefaultRecorderPlugins();
-  const pipeline = createOffscreenPipelineClient(sid);
-  await pipeline.start(metadata, recorderConfig.redaction, recorderConfig.capturePolicy);
-
-  const runtime: SessionRuntime = {
-    sid,
-    tabId,
-    mode,
-    url: metadata.url,
-    scopeOrigin: resolveUrlOrigin(metadata.url),
-    title: metadata.title,
-    tags: [...annotation.tags],
-    note: annotation.note,
-    config: recorderConfig,
-    startedAt,
-    stoppedAt: undefined,
-    recorder: new WebBlackboxRecorder(
-      {
-        ...recorderConfig,
-        mode
-      },
-      {},
-      undefined,
-      recorderPlugins
-    ),
-    pipeline,
-    cdpRouter: null,
-    enabledCdpSessions: new Set<string>(),
-    requestMeta: new Map(),
-    screenshotInterval: null,
-    screenRecording: null,
-    lastPointer: null,
-    lastViewport: null,
-    lastActionScreenshotMono: Number.NEGATIVE_INFINITY,
-    lastIncidentCaptureAt: Number.NEGATIVE_INFINITY,
-    lastNavigationSnapshotAt: Number.NEGATIVE_INFINITY,
-    queueDepth: 0,
-    droppedBestEffortTasks: 0,
-    pipelineEventBuffer: [],
-    pipelineFlushTimer: null,
-    pipelineFlushQueued: false,
-    stopping: false,
-    responseBodyCaptures: 0,
-    responseBodyCaptureTimestamps: [],
-    capturedEventCount: 0,
-    capturedErrorCount: 0,
-    capturedSizeBytes: 0,
-    budgetAlertCount: 0,
-    performanceBudget,
-    networkBudgetSample: {
-      total: 0,
-      failed: 0
-    },
-    lastFreezeNotices: new Map<string, number>(),
-    lastBudgetBreachAt: new Map<string, number>(),
-    queue: Promise.resolve(),
-    removeCdpListeners: [],
-    heapSnapshotCapture: null,
-    cleanupTimer: null
-  };
-
-  runtime.recorder = new WebBlackboxRecorder(
-    {
-      ...recorderConfig,
-      mode
-    },
-    {
-      onEvent: (event) => {
-        updateSessionMetadataFromEvent(runtime, event);
-        trackSessionCounters(runtime, event);
-        evaluatePerformanceBudget(runtime, event);
-        enqueuePipelineEvent(runtime, event);
-      },
-      onFreeze: (reason) => {
-        handleFreezeNotice(runtime, reason);
-      }
-    },
-    undefined,
-    recorderPlugins
+  const runtime = createSessionRuntime(metadata, recorderConfig, performanceBudget);
+  await runtime.pipeline.start(
+    toSessionMetadata(runtime),
+    recorderConfig.redaction,
+    recorderConfig.capturePolicy
   );
 
   sessionsByTab.set(tabId, runtime);
@@ -1015,6 +965,85 @@ async function startSession(
   notifyOffscreenPipelineStatus();
 }
 
+function createSessionRuntime(
+  metadata: StoredRecording,
+  recorderConfig: typeof DEFAULT_RECORDER_CONFIG,
+  performanceBudget: PerformanceBudgetConfig
+): SessionRuntime {
+  const { sid, tabId, mode, startedAt } = metadata;
+  const annotation = getSessionAnnotation(sid);
+  const pipeline = createOffscreenPipelineClient(sid);
+  const recorderPlugins = createDefaultRecorderPlugins();
+  const runtime: SessionRuntime = {
+    sid,
+    tabId,
+    mode,
+    url: metadata.url,
+    scopeOrigin: resolveUrlOrigin(metadata.url),
+    title: metadata.title,
+    tags: [...annotation.tags],
+    note: annotation.note,
+    config: recorderConfig,
+    startedAt,
+    stoppedAt: metadata.endedAt,
+    recorder: new WebBlackboxRecorder(
+      {
+        ...recorderConfig,
+        mode
+      },
+      {
+        onEvent: (event) => {
+          updateSessionMetadataFromEvent(runtime, event);
+          trackSessionCounters(runtime, event);
+          evaluatePerformanceBudget(runtime, event);
+          enqueuePipelineEvent(runtime, event);
+        },
+        onFreeze: (reason) => {
+          handleFreezeNotice(runtime, reason);
+        }
+      },
+      undefined,
+      recorderPlugins
+    ),
+    pipeline,
+    cdpRouter: null,
+    enabledCdpSessions: new Set<string>(),
+    requestMeta: new Map(),
+    screenshotInterval: null,
+    screenRecording: null,
+    lastPointer: null,
+    lastViewport: null,
+    lastActionScreenshotMono: Number.NEGATIVE_INFINITY,
+    lastIncidentCaptureAt: Number.NEGATIVE_INFINITY,
+    lastNavigationSnapshotAt: Number.NEGATIVE_INFINITY,
+    queueDepth: 0,
+    droppedBestEffortTasks: 0,
+    pipelineEventBuffer: [],
+    pipelineFlushTimer: null,
+    pipelineFlushQueued: false,
+    stopping: false,
+    responseBodyCaptures: 0,
+    responseBodyCaptureTimestamps: [],
+    capturedEventCount: metadata.eventCount ?? 0,
+    capturedErrorCount: metadata.errorCount ?? 0,
+    capturedSizeBytes: metadata.sizeBytes ?? 0,
+    budgetAlertCount: metadata.budgetAlertCount ?? 0,
+    performanceBudget,
+    networkBudgetSample: {
+      total: 0,
+      failed: 0
+    },
+    lastFreezeNotices: new Map<string, number>(),
+    lastBudgetBreachAt: new Map<string, number>(),
+    queue: Promise.resolve(),
+    removeCdpListeners: [],
+    heapSnapshotCapture: null,
+    cleanupTimer: null
+  };
+
+  return runtime;
+}
+
 async function reloadRecordingTab(tabId: number): Promise<void> {
   if (!chromeApi?.tabs?.reload) {
     throw new Error("Current Chrome API cannot reload the active tab.");
@@ -1050,10 +1079,20 @@ async function restoreTabInstrumentationAfterNavigation(tabId: number): Promise<
 async function stopSession(tabId: number): Promise<void> {
   const runtime = sessionsByTab.get(tabId);
 
-  if (!runtime || runtime.stopping) {
-    return;
-  }
+  if (!runtime) return;
+  const existing = pendingStops.get(runtime.sid);
+  if (existing) return existing;
 
+  const pending = finishStopping(runtime).finally(() => {
+    pendingStops.delete(runtime.sid);
+    runtime.stopping = false;
+  });
+  pendingStops.set(runtime.sid, pending);
+  return pending;
+}
+
+async function finishStopping(runtime: SessionRuntime): Promise<void> {
+  const tabId = runtime.tabId;
   runtime.stopping = true;
   const stopDrainAck = createStopDrainAck(runtime);
   await stopScreenRecording(runtime, "session-stop").catch((error) => {
@@ -1064,7 +1103,6 @@ async function stopSession(tabId: number): Promise<void> {
   sessionsByTab.delete(runtime.tabId);
   uninstallLiteWebRequestCaptureIfUnused();
   runtime.stoppedAt = Date.now();
-  scheduleStoppedRuntimeCleanup(runtime);
 
   if (sessionsByTab.size === 0) {
     await setIdleBadge();
@@ -1092,6 +1130,10 @@ async function stopSession(tabId: number): Promise<void> {
   notifyOffscreenPipelineStatus();
   await stopDrainAck;
   await flushBufferedPipelineEvents(runtime);
+  await runtime.queue;
+  await runtime.pipeline.flush();
+  await (await getRecordingStorage()).putSession(toSessionMetadata(runtime));
+  scheduleStoppedRuntimeCleanup(runtime);
 }
 
 async function exportSession(
@@ -1127,6 +1169,7 @@ async function exportSession(
       await stopSession(runtime.tabId);
     }
 
+    await pendingStops.get(sid);
     await flushBufferedPipelineEvents(runtime);
     const encrypted = hasExportPassphrase(passphrase);
 
@@ -2175,9 +2218,7 @@ async function recoverOffscreenSession(sid: string): Promise<void> {
   const task = (async () => {
     const runtime = sessionsBySid.get(sid);
 
-    if (!runtime || runtime.stopping || runtime.stoppedAt) {
-      return;
-    }
+    if (!runtime) return;
 
     await requestOffscreenPipelineOnce<void>({
       op: "start",
@@ -4151,7 +4192,13 @@ function normalizeLiteNetworkTimestamp(candidate: unknown): number {
     : Date.now();
 }
 
-async function ensureOffscreenDocument(): Promise<void> {
+function ensureOffscreenDocument(): Promise<void> {
+  return (openingOffscreen ??= openOffscreenDocument().finally(() => {
+    openingOffscreen = undefined;
+  }));
+}
+
+async function openOffscreenDocument(): Promise<void> {
   if (!chromeApi?.offscreen?.createDocument || !chromeApi.runtime?.getURL) {
     return;
   }
@@ -4268,9 +4315,22 @@ function scheduleStoppedRuntimeCleanup(runtime: SessionRuntime): void {
     clearTimeout(runtime.cleanupTimer);
   }
 
-  runtime.cleanupTimer = setTimeout(() => {
-    void disposeStoppedSession(runtime);
-  }, STOPPED_SESSION_TTL_MS);
+  if (!runtime.stoppedAt) return;
+  const expires =
+    runtime.stoppedAt +
+    (runtime.config.capturePolicy ?? DEFAULT_CAPTURE_POLICY).retention.localTtlMs;
+  const delay = expires - Date.now();
+  if (delay <= 0) {
+    void disposeStoppedSession(runtime).catch((error) =>
+      console.warn("[WebBlackbox] retention cleanup failed", error)
+    );
+    return;
+  }
+  void chromeApi?.alarms?.create(EXPIRY_ALARM_PREFIX + runtime.sid, { when: expires });
+  runtime.cleanupTimer = setTimeout(
+    () => scheduleStoppedRuntimeCleanup(runtime),
+    Math.min(delay, 2_147_483_647)
+  );
 }
 
 async function disposeStoppedSession(runtime: SessionRuntime): Promise<void> {
@@ -4285,13 +4345,10 @@ async function disposeStoppedSession(runtime: SessionRuntime): Promise<void> {
 
   await flushBufferedPipelineEvents(runtime);
   await runtime.queue;
-  await runtime.pipeline.flush().catch(() => undefined);
-  await runtime.pipeline
-    .close({
-      purge: true
-    })
-    .catch(() => undefined);
+  await runtime.pipeline.close({ purge: true });
+  await chromeApi?.alarms?.clear(EXPIRY_ALARM_PREFIX + runtime.sid);
   sessionsBySid.delete(runtime.sid);
+  if (sessionAnnotations.delete(runtime.sid)) await persistSessionAnnotations();
 
   if (sessionsByTab.size === 0) {
     await setIdleBadge();
@@ -4353,8 +4410,14 @@ function toSessionListItem(runtime: SessionRuntime): SessionListItem {
   };
 }
 
-function toSessionMetadata(runtime: SessionRuntime): SessionMetadata {
+function toSessionMetadata(runtime: SessionRuntime): StoredRecording {
   return {
+    endedAt: runtime.stoppedAt,
+    recorderConfig: runtime.config,
+    eventCount: runtime.capturedEventCount,
+    errorCount: runtime.capturedErrorCount,
+    sizeBytes: runtime.capturedSizeBytes,
+    budgetAlertCount: runtime.budgetAlertCount,
     sid: runtime.sid,
     tabId: runtime.tabId,
     startedAt: runtime.startedAt,
@@ -4886,6 +4949,39 @@ function redactOperationalMessage(message: string): string {
 
 async function restoreRuntimeState(): Promise<void> {
   await loadSessionAnnotations();
+  const storage = await getRecordingStorage();
+  for (const session of (await storage.listSessions()) as StoredRecording[]) {
+    const config =
+      session.recorderConfig ??
+      withSessionCapturePolicy(
+        resolveModeRecorderConfig(session.mode, DEFAULT_RECORDER_CONFIG, undefined),
+        {
+          tabId: session.tabId,
+          origin: resolveUrlOrigin(session.url) ?? "",
+          startedAt: session.startedAt
+        }
+      );
+    if (!session.endedAt || session.eventCount === undefined) {
+      const summary = await storage.getStoredSessionStats(session.sid);
+      session.endedAt ??= Math.max(session.startedAt, summary.lastEventAt);
+      session.eventCount = summary.eventCount;
+      session.sizeBytes = summary.sizeBytes;
+      session.recorderConfig = config;
+      await storage.putSession(session);
+    }
+    if (
+      session.endedAt + (config.capturePolicy ?? DEFAULT_CAPTURE_POLICY).retention.localTtlMs <=
+      Date.now()
+    ) {
+      await storage.deleteSession(session.sid);
+      if (sessionAnnotations.delete(session.sid)) await persistSessionAnnotations();
+      continue;
+    }
+    const runtime = createSessionRuntime(session, config, DEFAULT_PERFORMANCE_BUDGET);
+    sessionsBySid.set(runtime.sid, runtime);
+    scheduleStoppedRuntimeCleanup(runtime);
+  }
+  pushSessionList();
 
   if (!chromeApi?.storage?.local?.get) {
     return;
