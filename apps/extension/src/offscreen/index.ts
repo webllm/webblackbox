@@ -1,4 +1,4 @@
-import { FlightRecorderPipeline, IndexedDbPipelineStorage } from "@webblackbox/pipeline";
+import { FlightRecorderPipeline } from "@webblackbox/pipeline";
 import type {
   CapturePolicy,
   PrivacyScannerResult,
@@ -7,6 +7,7 @@ import type {
   WebBlackboxEvent
 } from "@webblackbox/protocol";
 
+import { getRecordingStorage } from "../shared/recording-storage.js";
 import { getChromeApi } from "../shared/chrome-api.js";
 import { createExtensionI18n } from "../shared/i18n.js";
 import { PORT_NAMES } from "../shared/messages.js";
@@ -200,7 +201,7 @@ async function processPipelineRequest(message: OffscreenPipelineRequest): Promis
       return null;
     }
 
-    const storage = new IndexedDbPipelineStorage("webblackbox-flight-recorder");
+    const storage = await getRecordingStorage();
     const pipeline = new FlightRecorderPipeline({
       session: message.session,
       storage,

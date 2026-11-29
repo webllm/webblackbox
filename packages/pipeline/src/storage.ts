@@ -262,13 +262,13 @@ export async function derivePipelineStorageKey(
  * and decrypts on read. Metadata/indexes remain plaintext for queryability.
  */
 export class EncryptedPipelineStorage implements PipelineStorage {
-  private readonly keyPromise: Promise<CryptoKey>;
+  private readonly cipher: StorageCipher;
 
   public constructor(
     private readonly storage: PipelineStorage,
     options: EncryptedPipelineStorageOptions
   ) {
-    this.keyPromise = Promise.resolve(options.key);
+    this.cipher = new StorageCipher(Promise.resolve(options.key));
   }
 
   public async putSession(metadata: SessionMetadata): Promise<void> {
@@ -282,7 +282,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
   public async putChunk(chunk: StoredChunk): Promise<void> {
     await this.storage.putChunk({
       ...chunk,
-      bytes: await this.encryptStoredBytes(chunk.bytes)
+      bytes: await this.cipher.encryptStoredBytes(chunk.bytes)
     });
   }
 
@@ -292,7 +292,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
       chunks.map(async (chunk) => {
         return {
           ...chunk,
-          bytes: await this.decryptStoredBytes(chunk.bytes)
+          bytes: await this.cipher.decryptStoredBytes(chunk.bytes)
         };
       })
     );
@@ -311,7 +311,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
 
     return {
       ...chunk,
-      bytes: await this.decryptStoredBytes(chunk.bytes)
+      bytes: await this.cipher.decryptStoredBytes(chunk.bytes)
     };
   }
 
@@ -319,7 +319,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
     await this.storage.putBlob(
       {
         ...blob,
-        bytes: await this.encryptStoredBytes(blob.bytes)
+        bytes: await this.cipher.encryptStoredBytes(blob.bytes)
       },
       sidHint
     );
@@ -334,7 +334,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
 
     return {
       ...blob,
-      bytes: await this.decryptStoredBytes(blob.bytes)
+      bytes: await this.cipher.decryptStoredBytes(blob.bytes)
     };
   }
 
@@ -344,7 +344,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
       blobs.map(async (blob) => {
         return {
           ...blob,
-          bytes: await this.decryptStoredBytes(blob.bytes)
+          bytes: await this.cipher.decryptStoredBytes(blob.bytes)
         };
       })
     );
@@ -369,8 +369,11 @@ export class EncryptedPipelineStorage implements PipelineStorage {
   public async deleteSession(sid: string, blobHashes?: string[]): Promise<void> {
     await this.storage.deleteSession(sid, blobHashes);
   }
+}
 
-  private async encryptStoredBytes(bytes: Uint8Array): Promise<Uint8Array> {
+class StorageCipher {
+  public constructor(private readonly keyPromise: Promise<CryptoKey>) {}
+  public async encryptStoredBytes(bytes: Uint8Array): Promise<Uint8Array> {
     const key = await this.keyPromise;
     const iv = randomBytes(STORAGE_ENCRYPTION_IV_BYTES);
     const cryptoApi = requireCryptoApi();
@@ -386,7 +389,7 @@ export class EncryptedPipelineStorage implements PipelineStorage {
     return concatBytes(STORAGE_ENCRYPTION_MAGIC, iv, new Uint8Array(encrypted));
   }
 
-  private async decryptStoredBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  public async decryptStoredBytes(bytes: Uint8Array): Promise<Uint8Array> {
     if (!looksEncryptedStorageBytes(bytes)) {
       return bytes;
     }
@@ -416,11 +419,14 @@ export class EncryptedPipelineStorage implements PipelineStorage {
 }
 
 type DbRow<TData> = {
+  sealed?: Uint8Array;
+  encrypted?: boolean;
   key: string;
   value: TData;
 };
 
 type ChunkRow = {
+  encrypted?: boolean;
   key: string;
   sid: string;
   seq: number;
@@ -432,31 +438,117 @@ type SessionRow = DbRow<SessionMetadata>;
 type IndexRow = DbRow<StoredIndexes>;
 type IntegrityRow = DbRow<HashesManifest>;
 
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const CHUNKS_BY_SID_SEQ_INDEX = "by-sid-seq";
 
 export class IndexedDbPipelineStorage implements PipelineStorage {
   private dbPromise: Promise<IDBDatabase> | null = null;
 
+  private cipher?: StorageCipher;
   public constructor(private readonly dbName = "webblackbox-pipeline") {}
 
-  public async putSession(metadata: SessionMetadata): Promise<void> {
-    await this.put<SessionRow>(
-      "sessions",
-      {
-        key: metadata.sid,
-        value: metadata
-      },
-      {
-        allowQuotaRecovery: true,
-        protectedSid: metadata.sid
+  /** Open the profile store with a persistent, non-extractable Web Crypto key. */
+  public static async openEncrypted(dbName: string): Promise<IndexedDbPipelineStorage> {
+    const storage = new IndexedDbPipelineStorage(dbName);
+    const db = await storage.db();
+    const keyId = "recording-key";
+    let key = (await storage.get<DbRow<CryptoKey>>("keys", keyId))?.value;
+    if (!key) {
+      const candidate = await requireCryptoApi().subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"]
+      );
+      key = await runTransaction(db, "keys", "readwrite", async (store) => {
+        const current = await requestToPromise<DbRow<CryptoKey> | undefined>(store.get(keyId));
+        if (current) return current.value;
+        store.put({ key: keyId, value: candidate });
+        return candidate;
+      });
+    }
+    storage.cipher = new StorageCipher(Promise.resolve(key));
+    await storage.encryptLegacyRows();
+    return storage;
+  }
+
+  private async sealMetadata<T>(value: T): Promise<Uint8Array> {
+    return this.cipher!.encryptStoredBytes(new TextEncoder().encode(JSON.stringify(value)));
+  }
+
+  private async readMetadata<T>(row: DbRow<T>): Promise<T> {
+    return row.sealed && this.cipher
+      ? (JSON.parse(
+          new TextDecoder().decode(await this.cipher.decryptStoredBytes(row.sealed))
+        ) as T)
+      : row.value;
+  }
+
+  private async sessionRow(metadata: SessionMetadata): Promise<SessionRow> {
+    if (!this.cipher) return { key: metadata.sid, value: metadata };
+    const { sid, startedAt, mode, tabId, endedAt } = metadata;
+    return {
+      key: sid,
+      value: { sid, startedAt, mode, tabId, endedAt, url: "", tags: [] },
+      sealed: await this.sealMetadata(metadata)
+    };
+  }
+
+  private async indexRow(sid: string, indexes: StoredIndexes): Promise<IndexRow> {
+    return this.cipher
+      ? { key: sid, value: EMPTY_INDEXES, sealed: await this.sealMetadata(indexes) }
+      : { key: sid, value: indexes };
+  }
+
+  private async readBytes<T extends StoredBlob | StoredChunk>(row: {
+    value: T;
+    encrypted?: boolean;
+  }): Promise<T> {
+    return this.cipher && row.encrypted
+      ? { ...row.value, bytes: await this.cipher.decryptStoredBytes(row.value.bytes) }
+      : row.value;
+  }
+
+  private async encryptLegacyRows(): Promise<void> {
+    const db = await this.db();
+    if (await this.get("keys", "sealed-v1")) return;
+    for (const name of ["sessions", "chunks", "blobs", "indexes"] as const) {
+      const keys = await runTransaction(db, name, "readonly", (store) =>
+        requestToPromise(store.getAllKeys())
+      );
+      for (const key of keys) {
+        const row = await this.get<SessionRow | ChunkRow | BlobRow | IndexRow>(name, String(key));
+        if (!row || ("sealed" in row && row.sealed) || row.encrypted) continue;
+        const replacement =
+          name === "sessions"
+            ? await this.sessionRow((row as SessionRow).value)
+            : name === "indexes"
+              ? await this.indexRow(row.key, (row as IndexRow).value)
+              : undefined;
+        const bytes = replacement
+          ? undefined
+          : await this.cipher!.encryptStoredBytes((row.value as StoredBlob | StoredChunk).bytes);
+        await runTransaction(db, name, "readwrite", async (store) => {
+          const current = await requestToPromise<DbRow<StoredBlob> | undefined>(store.get(key));
+          if (!current || current.encrypted || current.sealed) return;
+          store.put(
+            replacement ?? { ...current, encrypted: true, value: { ...current.value, bytes } }
+          );
+        });
       }
-    );
+    }
+    await this.put("keys", { key: "sealed-v1", value: true });
+  }
+
+  public async putSession(metadata: SessionMetadata): Promise<void> {
+    await this.put<SessionRow>("sessions", await this.sessionRow(metadata), {
+      allowQuotaRecovery: true,
+      protectedSid: metadata.sid
+    });
   }
 
   public async getSession(sid: string): Promise<SessionMetadata | undefined> {
     const row = await this.get<SessionRow>("sessions", sid);
-    return row?.value;
+    return row && this.readMetadata(row);
   }
 
   public async putChunk(chunk: StoredChunk): Promise<void> {
@@ -466,7 +558,10 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
         key: this.chunkKey(chunk.sid, chunk.meta.chunkId),
         sid: chunk.sid,
         seq: chunk.meta.seq,
-        value: chunk
+        encrypted: Boolean(this.cipher),
+        value: this.cipher
+          ? { ...chunk, bytes: await this.cipher.encryptStoredBytes(chunk.bytes) }
+          : chunk
       },
       {
         allowQuotaRecovery: true,
@@ -478,23 +573,18 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
   public async listChunks(sid: string): Promise<StoredChunk[]> {
     const db = await this.db();
 
-    return runTransaction(db, "chunks", "readonly", (store) => {
+    const rows = await runTransaction(db, "chunks", "readonly", (store) => {
       if (!store.indexNames.contains(CHUNKS_BY_SID_SEQ_INDEX)) {
         return requestToPromise<ChunkRow[]>(store.getAll()).then((rows) =>
           rows
-            .map((row) => row.value)
-            .filter((chunk) => chunk.sid === sid)
-            .sort((left, right) => left.meta.seq - right.meta.seq)
+            .filter((row) => row.value.sid === sid)
+            .sort((a, b) => a.value.meta.seq - b.value.meta.seq)
         );
       }
-
-      const index = store.index(CHUNKS_BY_SID_SEQ_INDEX);
       const range = IDBKeyRange.bound([sid, 0], [sid, Number.MAX_SAFE_INTEGER]);
-
-      return requestToPromise<ChunkRow[]>(index.getAll(range)).then((rows) =>
-        rows.map((row) => row.value)
-      );
+      return requestToPromise<ChunkRow[]>(store.index(CHUNKS_BY_SID_SEQ_INDEX).getAll(range));
     });
+    return Promise.all(rows.map((row) => this.readBytes(row)));
   }
 
   public async getLatestChunkMeta(sid: string): Promise<ChunkTimeIndexEntry | undefined> {
@@ -522,12 +612,14 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
 
   public async getChunk(sid: string, chunkId: string): Promise<StoredChunk | undefined> {
     const row = await this.get<ChunkRow>("chunks", this.chunkKey(sid, chunkId));
-    return row?.value;
+    return row && this.readBytes(row);
   }
 
   public async putBlob(blob: StoredBlob, sidHint?: string): Promise<void> {
     const trackingSid = normalizeTrackingSid(sidHint);
-
+    const stored = this.cipher
+      ? { ...blob, bytes: await this.cipher.encryptStoredBytes(blob.bytes) }
+      : blob;
     const db = await this.db();
     await this.withQuotaRecovery(
       () =>
@@ -545,7 +637,8 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
             const row = await requestToPromise<BlobRow | undefined>(store.get(blob.hash));
             store.put({
               key: blob.hash,
-              value: row ? { ...row.value, refCount: row.value.refCount + 1 } : blob
+              encrypted: row?.encrypted ?? Boolean(this.cipher),
+              value: row ? { ...row.value, refCount: row.value.refCount + 1 } : stored
             });
           },
           ["blobRefs"]
@@ -557,31 +650,24 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
 
   public async getBlob(hash: string): Promise<StoredBlob | undefined> {
     const row = await this.get<BlobRow>("blobs", hash);
-    return row?.value;
+    return row && this.readBytes(row);
   }
 
   public async listBlobs(): Promise<StoredBlob[]> {
     const rows = await this.getAll<BlobRow>("blobs");
-    return rows.map((row) => row.value);
+    return Promise.all(rows.map((row) => this.readBytes(row)));
   }
 
   public async putIndexes(sid: string, indexes: StoredIndexes): Promise<void> {
-    await this.put<IndexRow>(
-      "indexes",
-      {
-        key: sid,
-        value: indexes
-      },
-      {
-        allowQuotaRecovery: true,
-        protectedSid: sid
-      }
-    );
+    await this.put<IndexRow>("indexes", await this.indexRow(sid, indexes), {
+      allowQuotaRecovery: true,
+      protectedSid: sid
+    });
   }
 
   public async getIndexes(sid: string): Promise<StoredIndexes> {
     const row = await this.get<IndexRow>("indexes", sid);
-    return row?.value ?? EMPTY_INDEXES;
+    return row ? this.readMetadata(row) : EMPTY_INDEXES;
   }
 
   public async putIntegrity(sid: string, manifest: HashesManifest): Promise<void> {
@@ -787,6 +873,7 @@ export class IndexedDbPipelineStorage implements PipelineStorage {
           "chunks",
           "blobs",
           "blobRefs",
+          "keys",
           "indexes",
           "integrity"
         ]) {

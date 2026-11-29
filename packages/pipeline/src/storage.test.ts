@@ -177,6 +177,37 @@ describe("storage", () => {
     }
   });
 
+  it("migrates old recording rows and reopens encrypted data with the same profile key", async () => {
+    const name = createDbName();
+    const raw = new IndexedDbPipelineStorage(name);
+    const session = { ...SESSION_A, title: "private title" };
+    const chunk = createChunk(session.sid, "C-1", 1, "private event");
+    const blob = createBlob("4".repeat(64), new TextEncoder().encode("private attachment"));
+    await raw.putSession(session);
+    await raw.putChunk(chunk);
+    await raw.putBlob(blob, session.sid);
+    const indexes = {
+      time: [],
+      request: [],
+      inverted: [{ term: "private term", eventIds: ["E-1"] }]
+    };
+    await raw.putIndexes(session.sid, indexes);
+    const [a, b] = await Promise.all([
+      IndexedDbPipelineStorage.openEncrypted(name),
+      IndexedDbPipelineStorage.openEncrypted(name)
+    ]);
+    expect((await raw.getSession(session.sid))?.title).toBeUndefined();
+    expect((await raw.getIndexes(session.sid)).inverted).toEqual([]);
+    expect((await raw.getBlob(blob.hash))?.bytes).not.toEqual(blob.bytes);
+    expect((await raw.getChunk(session.sid, "C-1"))?.bytes).not.toEqual(chunk.bytes);
+    expect(await b.getSession(session.sid)).toEqual(session);
+    expect(await a.getIndexes(session.sid)).toEqual(indexes);
+    expect((await a.listChunks(session.sid))[0]?.bytes).toEqual(chunk.bytes);
+    expect((await b.getBlob(blob.hash))?.bytes).toEqual(blob.bytes);
+    await a.putChunk({ ...chunk, bytes: new TextEncoder().encode("updated") });
+    expect(new TextDecoder().decode((await b.getChunk(session.sid, "C-1"))?.bytes)).toBe("updated");
+  });
+
   it("encrypts chunk/blob payloads via storage wrapper and decrypts on read", async () => {
     const baseStorage = new MemoryPipelineStorage();
     const key = await derivePipelineStorageKey("cache-passphrase", {
