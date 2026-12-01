@@ -1,5 +1,31 @@
 # @webblackbox/player
 
+## 0.8.0
+
+### Minor Changes
+
+- 5783fed: Classify HTTP errors and transport failures consistently in the Player, Markdown reports and MCP network diagnostics.
+
+  Open archives at the highest-priority recorded failure and inspect the linked action, request and response, including recordings without visual media.
+
+  Try a built-in save failure example from the hosted Player. File, demo and shared archive imports use the same playback and event navigation.
+
+### Patch Changes
+
+- 2d8045b: Show recorded CDP redirect hops with their initiating action and final request outcome. Distinguish requests from different tabs and frames that reuse a protocol request ID.
+- 65085ca: Bring the selected raw event into view on narrow screens and support returning to the same evidence node by touch or keyboard.
+- 482a457: - Enforce tab, frame, keyboard and network capture policies in the extension and recorder. Encrypted exports protect page titles, and the Player checks encryption before sending an upload.
+  - Recover stopped and interrupted recordings from encrypted local storage, apply their retention deadlines, and keep the source when a download is canceled. Existing recordings and annotations migrate on upgrade.
+  - Preserve events across failed chunk writes, track shared blob ownership atomically, and resolve time-range queries for new and older archives containing out-of-order events.
+  - Expose the pipeline storage API through `@webblackbox/pipeline/storage`. Chrome release builds now produce separate store-safe and developer packages with a managed policy schema.
+  - Delete expired shares at the end of their retention period and persist denied-access audits before sending the response.
+- 5fd5823: Verify the deployed Player HTML, JavaScript, stylesheet, and built-in example against the local Pages build before reporting success.
+- Updated dependencies [2d8045b]
+- Updated dependencies [5783fed]
+- Updated dependencies [482a457]
+  - @webblackbox/player-sdk@0.8.0
+  - @webblackbox/protocol@0.7.1
+
 ## 0.7.0
 
 ### Minor Changes
