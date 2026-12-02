@@ -1,5 +1,12 @@
 # @webblackbox/cdp-router
 
+## 0.7.1
+
+### Patch Changes
+
+- Updated dependencies [482a457]
+  - @webblackbox/protocol@0.7.1
+
 ## 0.7.0
 
 ### Minor Changes

@@ -1,5 +1,21 @@
 # @webblackbox/mcp-server
 
+## 0.7.1
+
+### Patch Changes
+
+- 4d4e5ca: List HTTP and transport failures before slow successful requests when limiting network issues.
+- 5783fed: Classify HTTP errors and transport failures consistently in the Player, Markdown reports and MCP network diagnostics.
+
+  Open archives at the highest-priority recorded failure and inspect the linked action, request and response, including recordings without visual media.
+
+  Try a built-in save failure example from the hosted Player. File, demo and shared archive imports use the same playback and event navigation.
+
+- Updated dependencies [2d8045b]
+- Updated dependencies [5783fed]
+- Updated dependencies [482a457]
+  - @webblackbox/player-sdk@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes
