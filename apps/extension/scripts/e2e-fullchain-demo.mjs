@@ -165,6 +165,8 @@ async function main() {
       .catch(() => undefined);
   }
 
+  if (realWorldScenario.includes("restart")) await enableTestProfileDeveloperMode(baseUrl);
+
   // Open demo early so content scripts can wake the extension worker in CI/headless runs.
   const demoTarget = await openTarget(baseUrl, demoUrl);
   state.openedTargetIds.push(demoTarget.id);
@@ -3274,7 +3276,41 @@ async function requestFinalE2eMarkerCapture(demoClient, mode) {
   `);
 }
 
+async function enableTestProfileDeveloperMode(urlBase) {
+  // CLI loading can succeed while runtime.reload() disables unpacked extensions.
+  // Use Chrome's own switch in the fresh profile created for this test.
+  const page = await openTarget(urlBase, "chrome://extensions/");
+  const client = new CdpClient(page.webSocketDebuggerUrl);
+  try {
+    await client.connect();
+    await waitFor(
+      async () => {
+        const enabled = await client.evaluate(`
+        (() => {
+          const toggle = document.querySelector("extensions-manager")?.shadowRoot
+            ?.querySelector("extensions-toolbar")?.shadowRoot?.querySelector("#devMode");
+          if (!toggle || typeof toggle.checked !== "boolean") return false;
+          if (!toggle.checked) toggle.click();
+          return toggle.checked;
+        })()
+      `);
+        return enabled || null;
+      },
+      10_000,
+      150,
+      "Unable to enable developer mode in the temporary Chrome profile"
+    );
+  } finally {
+    client.close();
+    await closeTarget(urlBase, page.id);
+  }
+}
+
 async function verifyExtensionRestart(control, urlBase, extensionId) {
+  const workerUrl = `chrome-extension://${extensionId}/sw.js`;
+  const before = (await listTargets(urlBase)).find(
+    (target) => target.type === "service_worker" && target.url === workerUrl
+  );
   let reload = await evaluateControl(
     control,
     `
@@ -3334,12 +3370,46 @@ async function verifyExtensionRestart(control, urlBase, extensionId) {
     return reload;
   }
 
-  const swTarget = await waitForExtensionServiceWorker(urlBase, 20_000, extensionId);
-  return {
-    ok: Boolean(swTarget?.id),
-    targetId: swTarget?.id ?? null,
-    url: swTarget?.url ?? null
-  };
+  // A reloaded MV3 extension can stay dormant until an extension page contacts
+  // it. Wait for the old worker to exit and verify a reply from its successor.
+  if (before) {
+    await waitFor(
+      async () =>
+        (await listTargets(urlBase)).some((target) => target.id === before.id) ? null : true,
+      10_000,
+      100,
+      "The old extension worker did not exit"
+    );
+  }
+  const page = await openTarget(urlBase, `chrome-extension://${extensionId}/sessions.html`);
+  const client = new CdpClient(page.webSocketDebuggerUrl);
+  try {
+    await client.connect();
+    await waitFor(
+      async () => {
+        const response = await client.evaluate(`
+          chrome.runtime?.id === ${JSON.stringify(extensionId)}
+            ? chrome.runtime.sendMessage({ kind: "ui.request-session-list" }) : null
+        `);
+        return response?.kind === "sw.session-list" && Array.isArray(response.sessions)
+          ? response
+          : null;
+      },
+      10_000,
+      150,
+      "The reloaded extension did not answer a session query"
+    );
+    const swTarget = await waitForExtensionServiceWorker(urlBase, 10_000, extensionId);
+    return {
+      ok: Boolean(swTarget.id) && swTarget.id !== before?.id,
+      previousTargetId: before?.id,
+      targetId: swTarget.id,
+      url: swTarget.url
+    };
+  } finally {
+    client.close();
+    await closeTarget(urlBase, page.id);
+  }
 }
 
 async function waitForIndicatorText(pageClient, fragment, timeoutMs) {
