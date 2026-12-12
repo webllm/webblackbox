@@ -7,9 +7,9 @@ import type {
 } from "@webblackbox/protocol";
 
 import { getRecordingStorage } from "../shared/recording-storage.js";
-import { getChromeApi } from "../shared/chrome-api.js";
+import { getChromeApi, type PortLike } from "../shared/chrome-api.js";
 import { createExtensionI18n } from "../shared/i18n.js";
-import { PORT_NAMES } from "../shared/messages.js";
+import { OFFSCREEN_RECONNECT, PORT_NAMES } from "../shared/messages.js";
 
 type OffscreenPipelineRequest = {
   kind: "sw.pipeline-request";
@@ -103,7 +103,7 @@ const chromeApi = getChromeApi();
 createExtensionI18n({
   pageTitleKey: "pageTitleOffscreen"
 });
-const port = chromeApi?.runtime?.connect({ name: PORT_NAMES.offscreen });
+let port: PortLike | undefined;
 const pipelines = new Map<string, FlightRecorderPipeline>();
 const screenRecordings = new Map<string, OffscreenScreenRecordingState>();
 const EXPORT_OBJECT_URL_TTL_MS = 90_000;
@@ -128,7 +128,7 @@ let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
 console.info("[WebBlackbox] offscreen pipeline initialized");
 
-port?.onMessage.addListener((message) => {
+function handleWorkerMessage(message: unknown): void {
   if (message && typeof message === "object") {
     const kind = (message as { kind?: unknown }).kind;
 
@@ -160,16 +160,32 @@ port?.onMessage.addListener((message) => {
       void handlePipelineRequest(message as OffscreenPipelineRequest);
     }
   }
+}
+
+function connectToWorker(): void {
+  const next = chromeApi?.runtime?.connect({ name: PORT_NAMES.offscreen });
+  if (!next) return;
+  const previous = port;
+  port = next;
+  next.onMessage.addListener(handleWorkerMessage);
+  next.onDisconnect.addListener(() => {
+    if (port !== next) return;
+    port = undefined;
+    // Let an idle worker sleep. The next request will initiate reconnection.
+    stopServiceWorkerKeepalive();
+  });
+  previous?.onMessage.removeListener(handleWorkerMessage);
+  previous?.disconnect?.();
+  postToSw({ kind: "offscreen.ready", t: Date.now() });
+}
+
+chromeApi?.runtime?.onMessage.addListener((message, sender, respond) => {
+  if (sender.tab || (message as { kind?: unknown } | null)?.kind !== OFFSCREEN_RECONNECT) return;
+  connectToWorker();
+  respond({ ok: Boolean(port) });
 });
 
-port?.onDisconnect?.addListener(() => {
-  stopServiceWorkerKeepalive();
-});
-
-postToSw({
-  kind: "offscreen.ready",
-  t: Date.now()
-});
+connectToWorker();
 
 async function handlePipelineRequest(message: OffscreenPipelineRequest): Promise<void> {
   try {

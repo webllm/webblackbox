@@ -10,6 +10,8 @@ import type {
 import type { ExportResult } from "@webblackbox/pipeline";
 import type { RawRecorderEvent } from "@webblackbox/recorder";
 
+export const OFFSCREEN_RECONNECT = "sw.offscreen-reconnect";
+
 export const PORT_NAMES = {
   content: "webblackbox:content",
   popup: "webblackbox:popup",

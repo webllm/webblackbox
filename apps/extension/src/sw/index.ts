@@ -31,6 +31,7 @@ import {
 import { getRecordingStorage } from "../shared/recording-storage.js";
 import { getChromeApi, type PortLike } from "../shared/chrome-api.js";
 import {
+  OFFSCREEN_RECONNECT,
   PORT_NAMES,
   type ExportPrivacyWarning,
   type ExportStatusMessage,
@@ -4310,6 +4311,11 @@ async function openOffscreenDocument(): Promise<void> {
     : [];
 
   if (contexts.length > 0) {
+    // An idle MV3 worker can be replaced while the offscreen page and its
+    // pipelines survive. Ask the existing page for a fresh port on demand.
+    if (!offscreenPort) {
+      await chromeApi.runtime.sendMessage({ kind: OFFSCREEN_RECONNECT }).catch(() => undefined);
+    }
     return;
   }
 

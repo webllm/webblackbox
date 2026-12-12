@@ -136,8 +136,9 @@ async function unpack() {
   assert(!manifest.host_permissions && !manifest.content_scripts);
 }
 
-async function exercise(id, url, { reloadPage = false, mode = "lite" } = {}) {
-  const controls = await open(`chrome-extension://${id}/sessions.html`);
+async function exercise(id, url, { reloadPage = false, mode = "lite", idle = false } = {}) {
+  const controlsUrl = `chrome-extension://${id}/sessions.html`;
+  let controls = await open(controlsUrl);
   const page = await open(url);
   const message = (data) =>
     controls.evaluate(`chrome.runtime.sendMessage(${JSON.stringify(data)})`);
@@ -186,8 +187,35 @@ async function exercise(id, url, { reloadPage = false, mode = "lite" } = {}) {
   assert.equal(stop.ok, true, stop.error);
   const session = (await sessions()).find((row) => row.tabId === tabId);
   assert(session && !session.active && session.eventCount > 0);
+  if (idle) {
+    await send("Target.closeTarget", { targetId: controls.targetId });
+    await send("Target.activateTarget", { targetId: page.targetId });
+    // Exceed the requested export window and verify the real idle transition.
+    await wait(61_000);
+    await until(
+      "idle worker with a surviving offscreen document",
+      async () => {
+        const { targetInfos } = await send("Target.getTargets", { filter: [{}] });
+        const targets = targetInfos.filter((t) => t.url.startsWith(`chrome-extension://${id}/`));
+        return (
+          targets.some((t) => t.url.endsWith("/offscreen.html")) &&
+          !targets.some((t) => t.type === "service_worker")
+        );
+      },
+      45_000
+    );
+    controls = await open(controlsUrl);
+    const restored = (await sessions()).find((row) => row.sid === session.sid);
+    assert.equal(restored?.eventCount, session.eventCount);
+  }
   const passphrase = "store-smoke";
-  const result = await message({ kind: "ui.export", sid: session.sid, passphrase, saveAs: false });
+  const result = await message({
+    kind: "ui.export",
+    sid: session.sid,
+    passphrase,
+    saveAs: false,
+    policy: { recentWindowMs: 60_000 }
+  });
   assert.equal(result.ok, true, result.error);
   const file = (await readdir(downloads, { recursive: true })).find(
     (path) => path.endsWith(".webblackbox") || path.endsWith(".zip")
@@ -196,6 +224,7 @@ async function exercise(id, url, { reloadPage = false, mode = "lite" } = {}) {
   const path = join(downloads, file);
   const player = await WebBlackboxPlayer.open(await readFile(path), { passphrase });
   const events = player.query();
+  assert.equal(events.length, session.eventCount, "Incomplete stopped session");
   assert.equal(events.filter((e) => e.type === "user.click").length, 1);
   assert.equal(events.filter((e) => e.type === "error.exception").length, 1);
   assert(events.some((e) => e.type === "console.entry"));
@@ -231,6 +260,7 @@ async function exercise(id, url, { reloadPage = false, mode = "lite" } = {}) {
   console.log("Store archive verified", {
     mode,
     reloadPage,
+    idle,
     events: events.length,
     screenshots: shots.length
   });
@@ -250,7 +280,7 @@ try {
   const { id } = await send("Extensions.loadUnpacked", { path: extension });
   await exercise(id, url);
   await exercise(id, url, { reloadPage: true });
-  await exercise(id, url, { mode: "full" });
+  await exercise(id, url, { mode: "full", idle: true });
 } finally {
   server.closeAllConnections();
   server.close();
