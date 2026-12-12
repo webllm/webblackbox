@@ -79,7 +79,8 @@ export class WebBlackboxRecorder {
     const privacy = classifyPrivacy(
       normalized.eventType,
       redactedPayload,
-      this.config.capturePolicy
+      this.config.capturePolicy,
+      nextRawEvent.source === "content" && nextRawEvent.screenshotMasked === true
     );
     const violation = evaluateCapturePolicy(
       normalized.eventType,
@@ -282,7 +283,8 @@ type PrivacyViolationPayload = {
 function classifyPrivacy(
   eventType: WebBlackboxEventType,
   payload: unknown,
-  policy: CapturePolicy | undefined
+  policy: CapturePolicy | undefined,
+  screenshotMasked: boolean
 ): PrivacyClassification {
   const effectivePolicy = policy ?? DEFAULT_CAPTURE_POLICY;
   const category = classifyCategory(eventType);
@@ -292,7 +294,9 @@ function classifyPrivacy(
     category,
     sensitivity,
     redacted:
-      isRedactedByPolicy(eventType, category, effectivePolicy) || hasRedactionSignal(payload)
+      eventType === "screen.screenshot"
+        ? screenshotMasked
+        : isRedactedByPolicy(eventType, category, effectivePolicy) || hasRedactionSignal(payload)
   };
 }
 
@@ -308,6 +312,14 @@ function evaluateCapturePolicy(
 
   if (!policy) {
     return createPrivacyViolation(eventType, privacy, "missing-capture-policy", "missing");
+  }
+
+  if (
+    eventType === "screen.screenshot" &&
+    policy.categories.screenshots === "masked" &&
+    !privacy.redacted
+  ) {
+    return createPrivacyViolation(eventType, privacy, "screenshot-mask-missing", policy.mode);
   }
 
   const reason = findPolicyViolationReason(eventType, payload, policy);
@@ -496,7 +508,7 @@ function isRedactedByPolicy(
     case "dom":
       return policy.categories.dom !== "allow";
     case "screenshots":
-      return policy.categories.screenshots !== "allow";
+      return false;
     case "screenRecordings":
       return policy.categories.screenRecordings !== "allow";
     case "console":

@@ -210,6 +210,32 @@ describe("WebBlackboxLiteSdk", () => {
     }
   });
 
+  it("does not treat a raw SDK bitmap as renderer-masked or lose additional selectors", async () => {
+    const sdk = new WebBlackboxLiteSdk({
+      injectHooks: false,
+      config: {
+        capturePolicy: {
+          ...DEFAULT_CAPTURE_POLICY,
+          categories: { ...DEFAULT_CAPTURE_POLICY.categories, screenshots: "masked" }
+        },
+        redaction: { blockedSelectors: [".custom"] }
+      }
+    });
+    await sdk.start();
+    expect(sdk.getRecorderConfig().capturePolicy?.redaction.blockedSelectors).toEqual(
+      expect.arrayContaining([".custom", "[data-sensitive]"])
+    );
+    sdk.ingestRawEvent({
+      ...createRawEvent("screenshot", { dataUrl: "data:image/png;base64,AA==" }),
+      screenshotMasked: true
+    });
+    const result = await sdk.export({ passphrase: "test", includeScreenshots: true });
+    const archive = await readWebBlackboxArchive(result.bytes, { passphrase: "test" });
+    expect(archive.manifest.stats.blobCount).toBe(0);
+    expect(archive.events.some((event) => event.type === "screen.screenshot")).toBe(false);
+    await sdk.dispose();
+  });
+
   it("exports normalized events and materialized screenshot payloads", async () => {
     const sdk = new WebBlackboxLiteSdk({
       sid: "S-sdk-export",

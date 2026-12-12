@@ -101,6 +101,9 @@ async function materializeLiteScreenshot(
   rawEvent: RawRecorderEvent,
   context: LiteMaterializerContext
 ): Promise<RawRecorderEvent | null> {
+  const mode = context.config.capturePolicy?.categories.screenshots;
+  if (mode !== "allow" && !(mode === "masked" && rawEvent.screenshotMasked === true)) return null;
+
   const payload = asRecord(rawEvent.payload);
   const dataUrl = asString(payload?.dataUrl);
   const maxDataUrlLength =

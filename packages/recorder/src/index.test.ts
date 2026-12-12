@@ -870,6 +870,31 @@ describe("recorder", () => {
     });
   });
 
+  it("requires a renderer mask for masked screenshots even with redaction flags in the payload", () => {
+    const recorder = new WebBlackboxRecorder({
+      ...TEST_CONFIG,
+      capturePolicy: {
+        ...DEFAULT_CAPTURE_POLICY,
+        categories: { ...DEFAULT_CAPTURE_POLICY.categories, screenshots: "masked" }
+      }
+    });
+    const raw = createRawEvent({
+      rawType: "screenshot",
+      payload: { shotId: "sensitive", redacted: true }
+    });
+    expect(recorder.ingest(raw).event).toMatchObject({
+      type: "privacy.violation",
+      data: { reason: "screenshot-mask-missing" }
+    });
+    expect(
+      recorder.ingest({ ...raw, screenshotMasked: true, payload: { shotId: "filtered" } }).event
+    ).toMatchObject({
+      type: "screen.screenshot",
+      privacy: { redacted: true },
+      data: { shotId: "filtered" }
+    });
+  });
+
   it("maps capture policy category gates to redacted violations", () => {
     const cases: Array<{
       raw: RawRecorderEvent;

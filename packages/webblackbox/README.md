@@ -96,6 +96,8 @@ Persist `derived.salt` + `derived.iterations` using your own key-management poli
 
 Override any of these through `options.config`.
 
+With screenshot sampling enabled, set `capturePolicy.categories.screenshots` to `"masked"` to exclude form controls, editable content, embedded frames, canvas, video, and elements matching the default or configured `redaction.blockedSelectors` before rendering. Mark sensitive text with `data-sensitive` or `data-webblackbox-redact`. Ordinary page text and images remain visible. Invalid selectors cause the frame to be skipped. Keep screenshots off if sensitive content cannot be marked reliably.
+
 ### Export Policy Defaults
 
 | Setting              | Default    |

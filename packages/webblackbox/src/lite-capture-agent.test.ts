@@ -239,6 +239,68 @@ describe("LiteCaptureAgent", () => {
     agent.dispose();
   });
 
+  it("excludes sensitive nodes in both render formats without editing the live DOM", async () => {
+    const { agent } = createAgent({
+      capturePolicy: {
+        ...DEFAULT_CAPTURE_POLICY,
+        categories: { ...DEFAULT_CAPTURE_POLICY.categories, screenshots: "masked" },
+        redaction: { ...DEFAULT_CAPTURE_POLICY.redaction, blockedSelectors: [".custom-private"] }
+      },
+      sampling: { screenshotIdleMs: 1000 }
+    });
+    const before = document.body.innerHTML;
+    snapdomToBlobMock.mockResolvedValue(null);
+    await agent.prepareStopCapture();
+    expect(snapdomToBlobMock.mock.calls.map(([, options]) => options.type)).toEqual([
+      "webp",
+      "png"
+    ]);
+    for (const [, options] of snapdomToBlobMock.mock.calls) {
+      expect(options).toMatchObject({
+        excludeMode: "hide",
+        cache: "disabled",
+        exclude: expect.arrayContaining([
+          "input",
+          "textarea",
+          "select",
+          "[contenteditable]",
+          "[data-sensitive]",
+          "[data-webblackbox-redact]",
+          ".custom-private"
+        ])
+      });
+    }
+    expect(document.body.innerHTML).toBe(before);
+    agent.dispose();
+  });
+
+  it("skips frames with invalid masking selectors and ignores page-supplied screenshots", async () => {
+    const { agent, emitBatch } = createAgent({
+      capturePolicy: {
+        ...DEFAULT_CAPTURE_POLICY,
+        categories: { ...DEFAULT_CAPTURE_POLICY.categories, screenshots: "masked" },
+        redaction: { ...DEFAULT_CAPTURE_POLICY.redaction, blockedSelectors: ["["] }
+      },
+      sampling: { screenshotIdleMs: 1000 }
+    });
+    await agent.prepareStopCapture();
+    expect(snapdomToBlobMock).not.toHaveBeenCalled();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window,
+        data: {
+          source: INJECTED_MESSAGE_SOURCE,
+          kind: "capture-event",
+          rawType: "screenshot",
+          payload: { dataUrl: "data:image/png;base64,AAAA", screenshotMasked: true }
+        }
+      })
+    );
+    agent.flush();
+    expect(JSON.stringify(emitBatch.mock.calls)).not.toContain("data:image");
+    agent.dispose();
+  });
+
   it("captures a deferred start screenshot when screenshot sampling is enabled", async () => {
     const { agent } = createAgent({
       capturePolicy: SCREENSHOT_TEST_CAPTURE_POLICY,

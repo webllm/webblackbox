@@ -113,7 +113,7 @@ export class WebBlackboxLiteSdk {
 
     this.captureAgent = new LiteCaptureAgent({
       emitBatch: (events) => {
-        this.ingestRawEvents(events);
+        this.queueRawEvents(events, true);
       },
       showIndicator: options.showIndicator
     });
@@ -241,13 +241,22 @@ export class WebBlackboxLiteSdk {
 
   /** Ingests a batch of raw events into recorder/pipeline queues. */
   public ingestRawEvents(rawEvents: RawRecorderEvent[]): void {
+    this.queueRawEvents(rawEvents, false);
+  }
+
+  private queueRawEvents(rawEvents: RawRecorderEvent[], fromCaptureAgent: boolean): void {
     this.assertNotDisposed();
 
     if (!this.started || rawEvents.length === 0) {
       return;
     }
 
-    const normalized = rawEvents.map((rawEvent) => withSession(rawEvent, this.sid, this.tabId));
+    const normalized = rawEvents.map((rawEvent) => {
+      const event = withSession(rawEvent, this.sid, this.tabId);
+      // A caller-provided bitmap has not passed through our DOM capture filter.
+      if (!fromCaptureAgent) delete event.screenshotMasked;
+      return event;
+    });
 
     this.rawQueue = this.rawQueue
       .then(async () => {
@@ -559,10 +568,25 @@ function mergeRecorderConfig(
     sitePolicies,
     ...topLevelOverrides
   } = topLevelConfig;
+  const policy = topLevelOverrides.capturePolicy ?? baseConfig.capturePolicy;
+  const blockedSelectors = redactionFromConfig?.blockedSelectors;
 
   return {
     ...baseConfig,
     ...topLevelOverrides,
+    ...(policy && blockedSelectors
+      ? {
+          capturePolicy: {
+            ...policy,
+            redaction: {
+              ...policy.redaction,
+              blockedSelectors: [
+                ...new Set([...policy.redaction.blockedSelectors, ...blockedSelectors])
+              ]
+            }
+          }
+        }
+      : {}),
     mode: "lite",
     sampling: {
       ...baseConfig.sampling,

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_RECORDER_CONFIG, type RecorderConfig } from "@webblackbox/protocol";
+import {
+  DEFAULT_CAPTURE_POLICY,
+  DEFAULT_RECORDER_CONFIG,
+  type RecorderConfig
+} from "@webblackbox/protocol";
 import type { RawRecorderEvent } from "@webblackbox/recorder";
 
 import { materializeLiteRawEvent, shouldMaterializeLiteRawEvent } from "./lite-materializer.js";
@@ -71,6 +75,21 @@ describe("lite-materializer", () => {
     ).toBe(false);
   });
 
+  it("rejects disabled and unverified masked frames before writing bytes", async () => {
+    const config = cloneConfig();
+    const putBlob = vi.fn(async () => "shot");
+    const event = createRawEvent("screenshot", { dataUrl: "data:image/png;base64,AA==" });
+    expect(await materializeLiteRawEvent(event, { config, putBlob })).toBeNull();
+    config.capturePolicy = {
+      ...DEFAULT_CAPTURE_POLICY,
+      categories: { ...DEFAULT_CAPTURE_POLICY.categories, screenshots: "masked" }
+    };
+    expect(await materializeLiteRawEvent(event, { config, putBlob })).toBeNull();
+    expect(putBlob).not.toHaveBeenCalled();
+    await materializeLiteRawEvent({ ...event, screenshotMasked: true }, { config, putBlob });
+    expect(putBlob).toHaveBeenCalledTimes(1);
+  });
+
   it("materializes screenshot data-url payloads into blob references", async () => {
     const putBlobCalls: Array<{ mime: string; bytes: Uint8Array }> = [];
 
@@ -81,8 +100,13 @@ describe("lite-materializer", () => {
       reason: "start"
     });
 
+    const config = cloneConfig();
+    config.capturePolicy = {
+      ...DEFAULT_CAPTURE_POLICY,
+      categories: { ...DEFAULT_CAPTURE_POLICY.categories, screenshots: "allow" }
+    };
     const result = await materializeLiteRawEvent(rawEvent, {
-      config: cloneConfig(),
+      config,
       putBlob: async (mime, bytes) => {
         putBlobCalls.push({ mime, bytes });
         return "hash-shot";

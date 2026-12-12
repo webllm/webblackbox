@@ -19,6 +19,8 @@ export type RawRecorderEvent = {
   frame?: string;
   targetId?: string;
   cdpSessionId?: string;
+  /** Set only by a screenshot renderer that excluded sensitive nodes before rasterization. */
+  screenshotMasked?: true;
   payload: unknown;
 };
 

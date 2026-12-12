@@ -391,6 +391,8 @@ export class LiteCaptureAgent {
     t?: number;
     mono?: number;
   }): void {
+    // Only the isolated renderer can supply screenshots, never page messages.
+    if (event.rawType === "screenshot") return;
     this.queueRawEvent({
       source: "content",
       rawType: event.rawType,
@@ -1283,7 +1285,9 @@ export class LiteCaptureAgent {
     );
     const captureWidth = Math.max(1, Math.round(viewportWidth * scale));
     const captureHeight = Math.max(1, Math.round(viewportHeight * scale));
-    const snapdomCaptureOptions = createSnapdomCaptureOptions(scale);
+    const sid = this.sid;
+    const policy = this.capturePolicy;
+    const masked = policy.categories.screenshots === "masked";
 
     const previousIndicatorVisibility = this.indicator?.style.visibility;
 
@@ -1292,6 +1296,31 @@ export class LiteCaptureAgent {
     }
 
     try {
+      const snapdomCaptureOptions = createSnapdomCaptureOptions(scale);
+      if (masked) {
+        const selectors = [
+          ...new Set([
+            ...DEFAULT_CAPTURE_POLICY.redaction.blockedSelectors,
+            ...policy.redaction.blockedSelectors,
+            "input",
+            "textarea",
+            "select",
+            "[contenteditable]",
+            "[role='textbox']",
+            "iframe",
+            "object",
+            "embed",
+            "canvas",
+            "video"
+          ])
+        ];
+        // SnapDOM ignores invalid selectors. Validate before either format is
+        // attempted and skip frames whose root would itself need to be hidden.
+        if (selectors.some((selector) => root.matches(selector))) return;
+        snapdomCaptureOptions.exclude = selectors;
+        snapdomCaptureOptions.excludeMode = "hide";
+        snapdomCaptureOptions.cache = "disabled";
+      }
       const captureTask = captureSnapdomDataUrl(root, snapdomCaptureOptions, {
         width: captureWidth,
         height: captureHeight
@@ -1309,6 +1338,11 @@ export class LiteCaptureAgent {
       const screenshot = await withTimeout(captureTask, SCREENSHOT_CAPTURE_TIMEOUT_MS);
 
       if (
+        !this.recordingActive ||
+        this.disposed ||
+        this.sid !== sid ||
+        this.capturePolicy !== policy ||
+        !this.shouldCaptureScreenshots() ||
         !screenshot ||
         typeof screenshot.dataUrl !== "string" ||
         screenshot.dataUrl.length > SCREENSHOT_MAX_DATA_URL_LENGTH
@@ -1318,20 +1352,24 @@ export class LiteCaptureAgent {
 
       this.hasCapturedScreenshot = true;
 
-      this.queueEvent("screenshot", {
-        reason,
-        dataUrl: screenshot.dataUrl,
-        format: screenshot.format,
-        quality: screenshot.quality,
-        w: captureWidth,
-        h: captureHeight,
-        viewport: {
-          width: viewportWidth,
-          height: viewportHeight,
-          dpr: Number((window.devicePixelRatio || 1).toFixed(3))
+      this.queueEvent(
+        "screenshot",
+        {
+          reason,
+          dataUrl: screenshot.dataUrl,
+          format: screenshot.format,
+          quality: screenshot.quality,
+          w: captureWidth,
+          h: captureHeight,
+          viewport: {
+            width: viewportWidth,
+            height: viewportHeight,
+            dpr: Number((window.devicePixelRatio || 1).toFixed(3))
+          },
+          pointer: this.readPointerSnapshot()
         },
-        pointer: this.readPointerSnapshot()
-      });
+        masked
+      );
     } catch {
       void 0;
     } finally {
@@ -1796,7 +1834,11 @@ export class LiteCaptureAgent {
     };
   }
 
-  private queueEvent(rawType: string, payload: Record<string, unknown>): void {
+  private queueEvent(
+    rawType: string,
+    payload: Record<string, unknown>,
+    screenshotMasked = false
+  ): void {
     this.queueRawEvent({
       source: "content",
       rawType,
@@ -1805,6 +1847,7 @@ export class LiteCaptureAgent {
       t: Date.now(),
       mono: monotonicTime(),
       frame: this.frameMarker,
+      ...(screenshotMasked ? { screenshotMasked: true as const } : {}),
       payload
     });
   }

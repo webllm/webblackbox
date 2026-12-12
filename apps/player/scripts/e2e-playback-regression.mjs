@@ -10,6 +10,7 @@ import { dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import JSZip from "jszip";
+import { verifyScreenshotMask } from "./lib/screenshot-regression.mjs";
 import { prepareEvidenceFixtures, verifyEvidenceWorkflows } from "./lib/evidence-regression.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -209,6 +210,7 @@ async function main() {
   );
 
   await verifyEvidenceWorkflows({ client, playerUrl, artifactsDir, waitFor, loadArchiveFile });
+  await verifyScreenshotMask({ client, playerUrl, artifactsDir, waitFor });
 
   if (runtimeExceptions.length > 0) {
     throw new Error(`Player page runtime exceptions: ${JSON.stringify(runtimeExceptions)}`);

@@ -1466,6 +1466,9 @@ async function materializeLiteScreenshot(
   runtime: SessionRuntime,
   rawEvent: RawRecorderEvent
 ): Promise<RawRecorderEvent | null> {
+  const mode = runtime.config.capturePolicy?.categories.screenshots;
+  if (mode !== "allow" && !(mode === "masked" && rawEvent.screenshotMasked === true)) return null;
+
   const payload = asRecord(rawEvent.payload);
   const dataUrl = asString(payload?.dataUrl);
 
@@ -2736,7 +2739,7 @@ async function captureScreenshot(runtime: SessionRuntime, reason: string): Promi
     return;
   }
 
-  if (runtime.config.capturePolicy?.categories.screenshots === "off") {
+  if (runtime.config.capturePolicy?.categories.screenshots !== "allow") {
     return;
   }
 
