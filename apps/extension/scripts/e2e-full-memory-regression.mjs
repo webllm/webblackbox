@@ -8,6 +8,8 @@ import { access, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { terminateChromeProcess } from "./lib/chrome-process.mjs";
+
 const root = dirname(fileURLToPath(import.meta.url));
 const extensionRoot = resolve(root, "..");
 
@@ -1249,15 +1251,7 @@ async function cleanup() {
     await closeTarget(baseUrl, targetId);
   }
 
-  if (state.chromeProcess && !state.chromeProcess.killed) {
-    state.chromeProcess.kill("SIGTERM");
-    await sleep(700);
-
-    if (!state.chromeProcess.killed) {
-      state.chromeProcess.kill("SIGKILL");
-    }
-  }
-
+  await terminateChromeProcess(state.chromeProcess);
   state.chromeProcess = null;
 
   if (state.logStream) {

@@ -10,6 +10,8 @@ import { dirname, extname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 
+import { terminateChromeProcess } from "./lib/chrome-process.mjs";
+
 const root = dirname(fileURLToPath(import.meta.url));
 const extensionRoot = resolve(root, "..");
 const workspaceRoot = resolve(extensionRoot, "..", "..");
@@ -906,30 +908,6 @@ async function launchChromeWithRetry(binary, options) {
   }
 
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
-async function terminateChromeProcess(proc) {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
-    return;
-  }
-
-  proc.kill("SIGTERM");
-  await Promise.race([
-    new Promise((resolve) => {
-      proc.once("exit", resolve);
-    }),
-    sleep(5_000)
-  ]);
-
-  if (proc.exitCode === null && proc.signalCode === null) {
-    proc.kill("SIGKILL");
-    await Promise.race([
-      new Promise((resolve) => {
-        proc.once("exit", resolve);
-      }),
-      sleep(2_000)
-    ]);
-  }
 }
 
 async function resolveLaunchPort(preferredPort) {

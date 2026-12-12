@@ -9,6 +9,8 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { createServer as createNetServer } from "node:net";
 import { fileURLToPath } from "node:url";
 
+import { terminateChromeProcess } from "./lib/chrome-process.mjs";
+
 const root = dirname(fileURLToPath(import.meta.url));
 const extensionRoot = resolve(root, "..");
 
@@ -575,30 +577,6 @@ async function launchChromeWithRetry(binary, options) {
   }
 
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
-async function terminateChromeProcess(proc) {
-  if (!proc || proc.killed || proc.exitCode !== null) {
-    return;
-  }
-
-  proc.kill("SIGTERM");
-  await Promise.race([
-    new Promise((resolve) => {
-      proc.once("exit", resolve);
-    }),
-    sleep(5_000)
-  ]);
-
-  if (proc.exitCode === null && !proc.killed) {
-    proc.kill("SIGKILL");
-    await Promise.race([
-      new Promise((resolve) => {
-        proc.once("exit", resolve);
-      }),
-      sleep(2_000)
-    ]);
-  }
 }
 
 async function resolveLaunchPort(preferredPort) {
@@ -3120,15 +3098,7 @@ async function cleanup() {
     }
   }
 
-  if (state.chromeProcess && !state.chromeProcess.killed) {
-    state.chromeProcess.kill("SIGTERM");
-    await sleep(700);
-
-    if (!state.chromeProcess.killed) {
-      state.chromeProcess.kill("SIGKILL");
-    }
-  }
-
+  await terminateChromeProcess(state.chromeProcess);
   state.chromeProcess = null;
   state.baseUrl = null;
 
