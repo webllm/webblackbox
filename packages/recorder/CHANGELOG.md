@@ -1,5 +1,12 @@
 # @webblackbox/recorder
 
+## 0.7.2
+
+### Patch Changes
+
+- fa72518: Limit metadata-only console and exception events to typed fields and sanitized source locations. Omit remote object previews, exception descriptions and raw stack traces.
+- c922f2b: Mask sensitive nodes before rendering Lite screenshots and reject unverified images when masking is required.
+
 ## 0.7.1
 
 ### Patch Changes

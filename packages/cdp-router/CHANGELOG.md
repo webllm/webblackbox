@@ -1,5 +1,11 @@
 # @webblackbox/cdp-router
 
+## 0.7.2
+
+### Patch Changes
+
+- 2486b6a: Keep short-lived iframe and worker debugger setup off the recording queue so a missing child response cannot block capture, stop or export. Cancel further setup when a target disappears.
+
 ## 0.7.1
 
 ### Patch Changes
