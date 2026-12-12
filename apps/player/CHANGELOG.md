@@ -1,5 +1,11 @@
 # @webblackbox/player
 
+## 0.8.1
+
+### Patch Changes
+
+- 90a8238: Show the pre-encryption scan result in the sharing dialog and prevent uploads of blocked or unverified archives before sending any bytes.
+
 ## 0.8.0
 
 ### Minor Changes

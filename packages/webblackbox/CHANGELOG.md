@@ -1,5 +1,25 @@
 # webblackbox
 
+## 0.7.2
+
+### Patch Changes
+
+- fa72518: Limit metadata-only console and exception events to typed fields and sanitized source locations. Omit remote object previews, exception descriptions and raw stack traces.
+- af5491a: Capture page diagnostics and optional DOM screenshots in store Full sessions, show the supported coverage, and report startup failures when page access or a required debugger is unavailable.
+- c922f2b: Mask sensitive nodes before rendering Lite screenshots and reject unverified images when masking is required.
+- 93bb976: Reject exports that cannot fit any events, report the range of size-limited archives and keep the original session available for retry.
+- dd79ddf: Preserve queued events and media across storage failures, resume partially committed SDK batches, and reject incomplete exports when writes keep failing.
+- 681bac8: Flush navigation clicks and submissions before a page unloads. Drain queued page requests, console messages, and exceptions on stop while excluding later input from the recording.
+- 4ca8611: Anchor delayed and repeated exports to the recorded stop time, including sessions stopped in a different browser context.
+- Updated dependencies [fa72518]
+- Updated dependencies [c922f2b]
+- Updated dependencies [d522e07]
+- Updated dependencies [93bb976]
+- Updated dependencies [dd79ddf]
+- Updated dependencies [4ca8611]
+  - @webblackbox/recorder@0.7.2
+  - @webblackbox/pipeline@0.8.1
+
 ## 0.7.1
 
 ### Patch Changes

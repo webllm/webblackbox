@@ -1,5 +1,14 @@
 # @webblackbox/pipeline
 
+## 0.8.1
+
+### Patch Changes
+
+- d522e07: Keep video outside the selected time range out of archives. If a window splits a WebM recording, choose a wider window or exclude the video before downloading.
+- 93bb976: Reject exports that cannot fit any events, report the range of size-limited archives and keep the original session available for retry.
+- dd79ddf: Preserve queued events and media across storage failures, resume partially committed SDK batches, and reject incomplete exports when writes keep failing.
+- 4ca8611: Anchor delayed and repeated exports to the recorded stop time, including sessions stopped in a different browser context.
+
 ## 0.8.0
 
 ### Minor Changes

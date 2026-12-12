@@ -1,5 +1,33 @@
 # @webblackbox/extension
 
+## 0.7.2
+
+### Patch Changes
+
+- 2486b6a: Keep short-lived iframe and worker debugger setup off the recording queue so a missing child response cannot block capture, stop or export. Cancel further setup when a target disappears.
+- fa72518: Limit metadata-only console and exception events to typed fields and sanitized source locations. Omit remote object previews, exception descriptions and raw stack traces.
+- af5491a: Capture page diagnostics and optional DOM screenshots in store Full sessions, show the supported coverage, and report startup failures when page access or a required debugger is unavailable.
+- c922f2b: Mask sensitive nodes before rendering Lite screenshots and reject unverified images when masking is required.
+- 2f0fb9a: Reconnect the existing offscreen pipeline when Chrome wakes an idle service worker so stopped sessions export on the first attempt.
+- d522e07: Keep video outside the selected time range out of archives. If a window splits a WebM recording, choose a wider window or exclude the video before downloading.
+- 93bb976: Reject exports that cannot fit any events, report the range of size-limited archives and keep the original session available for retry.
+- 681bac8: Flush navigation clicks and submissions before a page unloads. Drain queued page requests, console messages, and exceptions on stop while excluding later input from the recording.
+- 4ca8611: Anchor delayed and repeated exports to the recorded stop time, including sessions stopped in a different browser context.
+- 385b350: Record page fetch and XMLHttpRequest metadata in store Lite sessions without broadening Chrome permissions or duplicating browser network events in development builds.
+- Updated dependencies [2486b6a]
+- Updated dependencies [fa72518]
+- Updated dependencies [af5491a]
+- Updated dependencies [c922f2b]
+- Updated dependencies [d522e07]
+- Updated dependencies [93bb976]
+- Updated dependencies [dd79ddf]
+- Updated dependencies [681bac8]
+- Updated dependencies [4ca8611]
+  - @webblackbox/cdp-router@0.7.2
+  - @webblackbox/recorder@0.7.2
+  - webblackbox@0.7.2
+  - @webblackbox/pipeline@0.8.1
+
 ## 0.7.1
 
 ### Patch Changes
