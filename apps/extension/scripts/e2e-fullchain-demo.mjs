@@ -123,7 +123,8 @@ async function main() {
   state.server = server.server;
 
   const demoUrl = `http://127.0.0.1:${server.port}/demo/`;
-  const playerUrl = `http://127.0.0.1:${server.port}/player/`;
+  // The playback assertions below check English text, regardless of Chrome's OS locale.
+  const playerUrl = `http://127.0.0.1:${server.port}/player/?lang=en`;
 
   const chromeBinary = await resolveChromeBinary(chromeCandidates);
   const preferredExtensionId = await resolvePreferredExtensionId(extensionDirForRun);
