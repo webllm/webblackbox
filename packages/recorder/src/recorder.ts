@@ -2,6 +2,7 @@ import {
   DEFAULT_CAPTURE_POLICY,
   EventIdFactory,
   safeKeyMetadata,
+  sanitizeUrlForPrivacy,
   NETWORK_HEADER_ALLOWLIST,
   type CapturePolicy,
   type FreezeReason,
@@ -74,6 +75,20 @@ export class WebBlackboxRecorder {
       networkMode !== "body-allowlist"
     ) {
       payload = networkMetadata(payload, networkMode === "headers-allowlist");
+    }
+    if (
+      this.config.capturePolicy?.categories.console === "metadata" &&
+      (normalized.eventType.startsWith("error.") || normalized.eventType === "console.entry")
+    ) {
+      // Keep rejecting unexpected text from page console hooks. CDP provides
+      // RemoteObjects even for metadata-only policies, so project them here.
+      if (
+        normalized.eventType !== "console.entry" ||
+        nextRawEvent.source === "cdp" ||
+        !hasConsoleTextPayload(payload)
+      ) {
+        payload = consoleMetadata(payload);
+      }
     }
     const redactedPayload = redactPayload(payload, this.config.redaction);
     const privacy = classifyPrivacy(
@@ -258,6 +273,80 @@ function networkMetadata(
             NETWORK_HEADER_ALLOWLIST.has(header.toLowerCase()) && typeof text === "string"
         )
       );
+    }
+  }
+  return result;
+}
+
+const ERROR_CLASSES = new Set([
+  "Error",
+  "TypeError",
+  "ReferenceError",
+  "SyntaxError",
+  "RangeError",
+  "URIError",
+  "EvalError",
+  "AggregateError",
+  "DOMException"
+]);
+
+function consoleMetadata(payload: unknown): Record<string, unknown> {
+  const row = asRecord(payload) ?? {};
+  const result = consoleLocation(row);
+  const details = asRecord(row.exceptionDetails);
+  if (details) {
+    const safe = consoleLocation(details);
+    const name = asRecord(details.exception)?.className;
+    if (typeof name === "string" && ERROR_CLASSES.has(name)) safe.exception = { className: name };
+    result.exceptionDetails = safe;
+  }
+  for (const key of ["messageRedacted", "stackRedacted", "reasonRedacted"]) {
+    if (row[key] === true) result[key] = true;
+  }
+  if (typeof row.tag === "string" && ["SCRIPT", "LINK", "IMG"].includes(row.tag))
+    result.tag = row.tag;
+  if (
+    typeof row.source === "string" &&
+    ["cdp.log", "cdp.runtime", "injected", "content.injected"].includes(row.source)
+  )
+    result.source = row.source;
+  if (
+    typeof row.level === "string" &&
+    ["log", "info", "warn", "error", "debug"].includes(row.level)
+  )
+    result.level = row.level;
+  if (
+    typeof row.method === "string" &&
+    /^(log|info|warn|warning|error|debug|assert|trace|dir|dirxml|table|group|groupCollapsed|groupEnd|count|countReset|time|timeEnd|timeLog|clear)$/.test(
+      row.method
+    )
+  )
+    result.method = row.method;
+  return result;
+}
+
+function consoleLocation(row: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const key of [
+    "timestamp",
+    "executionContextId",
+    "exceptionId",
+    "lineNumber",
+    "columnNumber",
+    "line",
+    "col",
+    "lineno",
+    "colno"
+  ]) {
+    if (Number.isFinite(row[key])) result[key] = row[key];
+  }
+  for (const key of ["url", "filename"]) {
+    const value = row[key];
+    if (
+      typeof value === "string" &&
+      /^(?:https?:\/\/|chrome-extension:\/\/|\.{0,2}\/)/i.test(value)
+    ) {
+      result[key] = sanitizeUrlForPrivacy(value);
     }
   }
   return result;

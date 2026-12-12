@@ -458,6 +458,113 @@ describe("recorder", () => {
     expect((result.event?.data as { schema?: unknown })?.schema).toBe("rrweb-lite/v1");
   });
 
+  it("reduces CDP exceptions to safe metadata before plugins or the ring buffer see them", () => {
+    const recorder = new WebBlackboxRecorder(
+      { ...TEST_CONFIG, capturePolicy: DEFAULT_CAPTURE_POLICY },
+      {},
+      undefined,
+      createDefaultRecorderPlugins()
+    );
+    const url = "https://example.com/users/123/app.js?private=value#raw";
+    const raw = createRawEvent({
+      source: "cdp",
+      rawType: "Runtime.exceptionThrown",
+      payload: {
+        timestamp: 10,
+        exceptionDetails: {
+          exceptionId: 1,
+          text: "private text",
+          lineNumber: 0,
+          columnNumber: 42,
+          url,
+          exception: {
+            className: "TypeError",
+            description: "private text at " + url,
+            preview: { properties: [{ name: "stack", value: "private text" }] },
+            value: { privateKey: "private" }
+          },
+          stackTrace: {
+            callFrames: [{ url, functionName: "private name" }],
+            parent: { description: "private parent" }
+          }
+        }
+      }
+    });
+    const result = recorder.ingest(raw);
+    expect(result.event).toMatchObject({
+      type: "error.exception",
+      privacy: { redacted: true },
+      data: {
+        exceptionDetails: {
+          exceptionId: 1,
+          lineNumber: 0,
+          columnNumber: 42,
+          url: "https://example.com/users/:id/app.js",
+          exception: { className: "TypeError" }
+        }
+      }
+    });
+    expect(JSON.stringify(recorder.snapshotRingBuffer())).not.toMatch(
+      /private|preview|stackTrace|description|#raw/i
+    );
+    expect(new WebBlackboxRecorder(TEST_CONFIG).ingest(raw).event?.data).toMatchObject({
+      exceptionDetails: { exception: { description: "private text at " + url } }
+    });
+  });
+
+  it("keeps only typed console and page error metadata across transports", () => {
+    const recorder = new WebBlackboxRecorder({
+      ...TEST_CONFIG,
+      capturePolicy: DEFAULT_CAPTURE_POLICY
+    });
+    const url = "https://example.com/app.js?private=1";
+    const events = [
+      createRawEvent({
+        source: "cdp",
+        rawType: "Runtime.consoleAPICalled",
+        payload: {
+          type: "warn",
+          args: [{ value: "private" }],
+          stackTrace: { callFrames: [{ url }] }
+        }
+      }),
+      createRawEvent({
+        rawType: "console",
+        payload: { level: "error", method: "private", stackTop: "private" }
+      }),
+      createRawEvent({
+        rawType: "pageError",
+        payload: { filename: url, lineno: 0, colno: 2, message: "private", stack: "private" }
+      }),
+      createRawEvent({ rawType: "unhandledrejection", payload: { reason: { stack: "private" } } }),
+      createRawEvent({
+        source: "cdp",
+        rawType: "Runtime.exceptionThrown",
+        payload: {
+          exceptionDetails: {
+            exception: { className: "private" },
+            columnNumber: "private",
+            url: "private"
+          }
+        }
+      })
+    ].map((raw) => recorder.ingest(raw).event);
+    expect(events.map((event) => event?.type)).toEqual([
+      "console.entry",
+      "console.entry",
+      "error.exception",
+      "error.unhandledrejection",
+      "error.exception"
+    ]);
+    expect(events[0]?.data).toMatchObject({ level: "warn" });
+    expect(events[2]?.data).toMatchObject({
+      filename: "https://example.com/app.js",
+      lineno: 0,
+      colno: 2
+    });
+    expect(JSON.stringify(events)).not.toContain("private");
+  });
+
   it("normalizes console payloads from cdp and injected hooks", () => {
     const recorder = new WebBlackboxRecorder(TEST_CONFIG);
     const base = Date.now();
