@@ -117,9 +117,10 @@ const EXTENSION_MESSAGES = {
     optionsRequestWarnMs: "Slow request threshold (ms)",
     optionsErrorRateWarnPct: "Error-rate warn threshold (%)",
     optionsAutoFreezeOnBreach: "Auto-freeze on budget breach",
-    optionsLiteProfileSummary: "Page-side lightweight signals with browser-side network metadata.",
+    optionsLiteProfileSummary:
+      "Lightweight page events and network metadata. The store build captures page fetch and XHR requests.",
     optionsLiteProfileSignals:
-      "click / input / scroll / pointer samples / mutation summary / browser-side network baseline",
+      "click / input / scroll / pointer samples / mutation summary / request status and timing",
     optionsLiteProfileHeavyCapture:
       "idle screenshots disabled by default, runtime DOM snapshots stay summary-only, page-side response-body capture disabled",
     optionsFullProfileSummary:
@@ -265,8 +266,8 @@ const EXTENSION_MESSAGES = {
     optionsRequestWarnMs: "慢请求阈值（毫秒）",
     optionsErrorRateWarnPct: "错误率告警阈值（%）",
     optionsAutoFreezeOnBreach: "预算超限时自动冻结",
-    optionsLiteProfileSummary: "页面侧轻量信号，结合浏览器侧网络元数据。",
-    optionsLiteProfileSignals: "点击 / 输入 / 滚动 / 指针采样 / 变更摘要 / 浏览器侧网络基线",
+    optionsLiteProfileSummary: "轻量页面事件和网络元数据。商店版记录页面发起的 fetch 和 XHR 请求。",
+    optionsLiteProfileSignals: "点击 / 输入 / 滚动 / 指针采样 / 变更摘要 / 请求状态和耗时",
     optionsLiteProfileHeavyCapture:
       "默认关闭空闲截图，运行时 DOM 快照保持摘要模式，页面侧响应体采集关闭",
     optionsFullProfileSummary: "浏览器辅助采集，提供 CDP 截图、导航与更丰富的诊断信息。",

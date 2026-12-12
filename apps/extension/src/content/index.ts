@@ -456,6 +456,8 @@ function syncInjectedCaptureConfig(
     new CustomEvent(INJECTED_CAPTURE_CONFIG_EVENT, {
       detail: {
         active: message.active && message.mode === "lite",
+        captureNetwork:
+          chromeApi?.runtime?.getManifest?.().permissions?.includes("webRequest") === false,
         bodyCaptureMaxBytes,
         capturePolicy: message.capturePolicy
       }

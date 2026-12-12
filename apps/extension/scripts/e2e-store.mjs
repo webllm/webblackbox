@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import JSZip from "jszip";
+
+import { WebBlackboxPlayer } from "../../../packages/player-sdk/dist/index.js";
+import { distDir, packageJsonPath } from "./lib/extension-build.mjs";
+
+const chrome = process.env.WB_E2E_CHROME_BIN;
+assert(chrome, "Set WB_E2E_CHROME_BIN to Chrome for Testing.");
+const root = await mkdtemp(join(tmpdir(), "webblackbox-store-"));
+const extension = join(root, "extension");
+const downloads = join(root, "downloads");
+const server = createServer((request, response) => {
+  if (request.url.startsWith("/api/")) {
+    response.writeHead(503, { "Content-Type": "text/plain" });
+    response.end("private-response-marker");
+    return;
+  }
+  response.writeHead(200, { "Content-Type": "text/html" });
+  response.end(`<!doctype html><title>Store smoke</title>
+    <button onclick="save()">Save</button>
+    <script>
+      function save() {
+        fetch("/api/save?note=private-query-marker", {
+          method: "POST", headers: { "X-Example": "private-header-marker" },
+          body: "private-body-marker"
+        }).then(r => document.body.dataset.fetch = r.status);
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "/api/check?note=private-query-marker");
+        xhr.onload = () => document.body.dataset.xhr = xhr.status;
+        xhr.send();
+        setTimeout(() => { throw new Error("private-exception-marker"); }, 0);
+      }
+    </script>`);
+});
+
+// A pipe permits loading the actual store ZIP and granting activeTab with
+// Extensions.triggerAction. Never attach a debugger to the extension worker.
+const browser = spawn(
+  chrome,
+  [
+    "--headless",
+    "--log-level=3",
+    "--remote-debugging-pipe",
+    "--enable-unsafe-extension-debugging",
+    "--user-data-dir=" + join(root, "profile"),
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "about:blank"
+  ],
+  { stdio: ["ignore", "ignore", "inherit", "pipe", "pipe"] }
+);
+const pending = new Map();
+let sequence = 0;
+let buffer = "";
+browser.stdio[4].setEncoding("utf8");
+browser.stdio[4].on("data", (chunk) => {
+  buffer += chunk;
+  let end;
+  while ((end = buffer.indexOf("\0")) >= 0) {
+    const message = JSON.parse(buffer.slice(0, end));
+    buffer = buffer.slice(end + 1);
+    pending.get(message.id)?.(message);
+  }
+});
+function send(method, params = {}, sessionId) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`Timed out waiting for ${method}`));
+    }, 30_000);
+    pending.set(id, (message) => {
+      clearTimeout(timer);
+      pending.delete(id);
+      if (message.error) reject(new Error(method + ": " + message.error.message));
+      else resolve(message.result);
+    });
+    browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
+  });
+}
+
+async function until(reason, read, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const result = await read();
+    if (result) return result;
+    await wait(100);
+  }
+  throw new Error("Timed out waiting for " + reason);
+}
+
+async function open(url) {
+  const { targetId } = await send("Target.createTarget", { url });
+  const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+  async function evaluate(expression) {
+    const reply = await send(
+      "Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true },
+      sessionId
+    );
+    if (reply.exceptionDetails)
+      throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+    return reply.result.value;
+  }
+  await until(url, () =>
+    evaluate("location.href === " + JSON.stringify(url) + ' && document.readyState === "complete"')
+  );
+  return { targetId, evaluate };
+}
+
+async function unpack() {
+  const { version } = JSON.parse(await readFile(packageJsonPath, "utf8"));
+  const zip = await JSZip.loadAsync(
+    await readFile(join(distDir, `webblackbox-${version}-chrome.zip`))
+  );
+  for (const file of Object.values(zip.files)) {
+    if (file.dir) continue;
+    const path = join(extension, file.name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, await file.async("nodebuffer"));
+  }
+  const manifest = JSON.parse(await readFile(join(extension, "manifest.json"), "utf8"));
+  assert(manifest.permissions.includes("activeTab"));
+  assert(
+    !manifest.permissions.includes("webRequest") && !manifest.permissions.includes("debugger")
+  );
+  assert(!manifest.host_permissions && !manifest.content_scripts);
+}
+
+async function exercise(id, url, reloadPage) {
+  const controls = await open(`chrome-extension://${id}/sessions.html`);
+  const page = await open(url);
+  const message = (data) =>
+    controls.evaluate(`chrome.runtime.sendMessage(${JSON.stringify(data)})`);
+  const sessions = async () => (await message({ kind: "ui.request-session-list" })).sessions;
+  const { targetId } = await until("test tab", async () => {
+    const { targetInfos } = await send("Target.getTargets", { filter: [{ type: "tab" }] });
+    return targetInfos.find((target) => target.url === url);
+  });
+  await send("Target.activateTarget", { targetId: page.targetId });
+  await send("Extensions.triggerAction", { id, targetId });
+  const tabId = await until("activeTab access", () =>
+    controls.evaluate(
+      `chrome.tabs.query({}).then(tabs=>tabs.find(t=>t.url===${JSON.stringify(url)})?.id)`
+    )
+  );
+  const start = await message({ kind: "ui.start", mode: "lite", tabId, reloadPage });
+  assert.equal(start.ok, true, start.error);
+  await until("recording after start", () =>
+    page
+      .evaluate(
+        `document.querySelector('[data-webblackbox-indicator]') !== null && window.__WEBBLACKBOX_INJECTED__ === true &&
+    (!${reloadPage} || performance.getEntriesByType("navigation")[0].type === "reload")`
+      )
+      .catch(() => false)
+  );
+  await page.evaluate("document.querySelector('button').click()");
+  await until("both HTTP responses", () =>
+    page.evaluate('document.body.dataset.fetch==="503" && document.body.dataset.xhr==="503"')
+  );
+  await wait(500);
+  const stop = await message({ kind: "ui.stop", tabId });
+  assert.equal(stop.ok, true, stop.error);
+  const session = (await sessions()).find((row) => row.tabId === tabId);
+  assert(session && !session.active && session.eventCount > 0);
+  const passphrase = "store-smoke";
+  const result = await message({ kind: "ui.export", sid: session.sid, passphrase, saveAs: false });
+  assert.equal(result.ok, true, result.error);
+  const file = (await readdir(downloads, { recursive: true })).find(
+    (path) => path.endsWith(".webblackbox") || path.endsWith(".zip")
+  );
+  assert(file, "No downloaded archive");
+  const path = join(downloads, file);
+  const player = await WebBlackboxPlayer.open(await readFile(path), { passphrase });
+  const events = player.query();
+  assert.equal(events.filter((e) => e.type === "user.click").length, 1);
+  assert.equal(events.filter((e) => e.type === "error.exception").length, 1);
+  assert(!events.some((e) => e.type === "network.body"));
+  assert.doesNotMatch(
+    JSON.stringify(events),
+    /private-(?:query|header|body|response|exception)-marker/
+  );
+  for (const [method, route] of [
+    ["POST", "/api/save"],
+    ["GET", "/api/check"]
+  ]) {
+    const requests = player.getNetworkWaterfall().filter((r) => r.url?.endsWith(route));
+    assert.equal(requests.length, 1, JSON.stringify(requests));
+    assert.equal(requests[0].method, method);
+    assert.equal(requests[0].status, 503);
+  }
+  assert(!(await sessions()).some((row) => row.sid === session.sid));
+  console.log("Store archive verified", { reloadPage, events: events.length });
+  await rm(path);
+  for (const target of [page, controls])
+    await send("Target.closeTarget", { targetId: target.targetId });
+}
+
+try {
+  await unpack();
+  await mkdir(downloads);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  console.log((await send("Browser.getVersion")).product);
+  await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  const { id } = await send("Extensions.loadUnpacked", { path: extension });
+  for (const reload of [false, true]) await exercise(id, url, reload);
+} finally {
+  server.closeAllConnections();
+  server.close();
+  if (browser.exitCode === null && browser.signalCode === null) {
+    const exit = once(browser, "exit");
+    const timer = setTimeout(() => browser.kill("SIGKILL"), 5000);
+    await send("Browser.close").catch(() => browser.kill());
+    await exit;
+    clearTimeout(timer);
+  }
+  await rm(root, { recursive: true, force: true, maxRetries: 3 });
+}

@@ -80,6 +80,9 @@ jobs:
           - surface: player-pressure
             command: pnpm --filter @webblackbox/player-sdk test:pressure
             needsChrome: false
+          - surface: store
+            command: pnpm --filter @webblackbox/extension e2e:store
+            needsChrome: true
           - surface: lite
             command: pnpm --filter @webblackbox/extension e2e:realworld:ci
             needsChrome: true

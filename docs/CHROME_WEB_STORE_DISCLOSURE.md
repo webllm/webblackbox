@@ -18,6 +18,8 @@ The store-safe profile does not request `debugger`, persistent `<all_urls>` host
 
 ## Privacy Practices
 
+After activation, the store build observes page fetch and XMLHttpRequest metadata such as sanitized URLs, methods, status codes, and timing.
+
 Default capture masks or disables raw input values, DOM text, screenshots, storage values, cookies, raw headers, request bodies, and response bodies. Exports include a privacy manifest and scanner result.
 
 The extension encrypts recorded data in the Chrome profile. Users can enter a passphrase to encrypt a local export or leave it blank for a local plaintext copy. Public shares require an encrypted archive and a passing privacy scan. Archive passphrases stay with the user.

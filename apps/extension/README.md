@@ -135,6 +135,7 @@ Build entries:
 ## E2E
 
 - `pnpm e2e:fullchain:full` runs the full-mode end-to-end capture/export demo.
+- `WB_E2E_CHROME_BIN=/path/to/chrome pnpm e2e:store` builds the store ZIP, loads it into an isolated Chrome for Testing profile, grants activeTab through the toolbar action, and checks decrypted archives for direct and reload starts.
 - `pnpm e2e:realworld` and `pnpm e2e:realworld:ci` run the real-world stability matrix across lite/full startup paths, reload recovery, iframe/child-target capture, downloads/uploads, large response previews, export, and player replay. Use `pnpm e2e:realworld:quick` for the reduced local smoke slice.
 - `pnpm e2e:memory:full` runs a synthetic long-session full-mode stress case and samples JS heap usage for the target page, service worker, and offscreen document.
 - `pnpm e2e:perf:lite` runs a lite-mode A/B stress matrix that now covers same-page request/hover pressure, real document navigation, iframe-heavy interaction, and contenteditable typing before comparing baseline vs active-recording budgets.
@@ -202,6 +203,7 @@ The extension uses `@webblackbox/protocol`'s `RecorderConfig` for all settings. 
 Body capture sizing note:
 
 - Protocol baseline (`DEFAULT_RECORDER_CONFIG`) sets `bodyCaptureMaxBytes=0`.
+- The store build uses page-side fetch and XMLHttpRequest hooks after activation to record request metadata. It cannot observe browser-level requests or requests made before injection. The development build uses `webRequest` for Lite and leaves page network APIs unchanged.
 - Extension `lite` keeps `bodyCaptureMaxBytes=0` and disables runtime screenshots unless screenshot cadence is explicitly enabled.
 - Extension `full` defaults clamp CDP-side body capture to `128 KiB` for safer long-session behavior.
 - Options can still override the full-mode cap per profile.

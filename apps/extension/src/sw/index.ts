@@ -4054,7 +4054,10 @@ function normalizeHashesManifest(value: unknown): HashesManifest {
 async function ensureInjectedHooks(tabId: number): Promise<void> {
   await chromeApi?.scripting
     ?.executeScript({
-      target: { tabId },
+      target: {
+        tabId,
+        allFrames: sessionsByTab.get(tabId)?.config.capturePolicy?.scope.includeSubframes === true
+      },
       world: "MAIN",
       files: ["injected.js"]
     })
@@ -4792,6 +4795,10 @@ function withSessionCapturePolicy(
     config.capturePolicy ?? DEFAULT_RECORDER_CONFIG.capturePolicy ?? DEFAULT_CAPTURE_POLICY;
   const capturePolicy: CapturePolicy = {
     ...basePolicy,
+    categories:
+      config.mode === "lite" && !chromeApi?.webRequest
+        ? { ...basePolicy.categories, network: "metadata" }
+        : basePolicy.categories,
     consent: {
       ...basePolicy.consent,
       grantedAt: new Date(context.startedAt).toISOString()
