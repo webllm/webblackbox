@@ -25,6 +25,7 @@ const server = createServer((request, response) => {
   response.writeHead(200, { "Content-Type": "text/html" });
   response.end(`<!doctype html><title>Store smoke</title>
     <button onclick="save()">Save</button>
+    <a href="/next"><span>Next</span></a>
     <script>
       function save() {
         console.error("private-exception-marker");
@@ -36,7 +37,7 @@ const server = createServer((request, response) => {
         xhr.open("GET", "/api/check?note=private-query-marker");
         xhr.onload = () => document.body.dataset.xhr = xhr.status;
         xhr.send();
-        setTimeout(() => { throw new Error("private-exception-marker"); }, 0);
+        throw new Error("private-exception-marker");
       }
     </script>`);
 });
@@ -178,11 +179,32 @@ async function exercise(id, url, { reloadPage = false, mode = "lite", idle = fal
       )
       .catch(() => false)
   );
-  await page.evaluate("document.querySelector('button').click()");
-  await until("both HTTP responses", () =>
-    page.evaluate('document.body.dataset.fetch==="503" && document.body.dataset.xhr==="503"')
-  );
-  await wait(500);
+  const navigations = reloadPage ? 3 : 0;
+  for (let i = 1; i <= navigations; i++) {
+    await page.evaluate(
+      `document.querySelector("a").href = "/next/${i}"; document.querySelector("a span").click()`
+    );
+    await until("capture after link " + i, () =>
+      page
+        .evaluate(
+          `location.pathname === "/next/${i}" && document.readyState === "complete" &&
+      document.querySelector('[data-webblackbox-indicator]') !== null && window.__WEBBLACKBOX_INJECTED__ === true`
+        )
+        .catch(() => false)
+    );
+  }
+  // Stop in the same turn in which both responses have reached page code.
+  await page.evaluate(`new Promise(resolve => {
+    const ready = () => {
+      if (document.body.dataset.fetch === "503" && document.body.dataset.xhr === "503") {
+        observer.disconnect();
+        resolve(true);
+      }
+    };
+    const observer = new MutationObserver(ready);
+    observer.observe(document.body, { attributes: true });
+    document.querySelector('button').click();
+  })`);
   const stop = await message({ kind: "ui.stop", tabId });
   assert.equal(stop.ok, true, stop.error);
   const session = (await sessions()).find((row) => row.tabId === tabId);
@@ -225,7 +247,7 @@ async function exercise(id, url, { reloadPage = false, mode = "lite", idle = fal
   const player = await WebBlackboxPlayer.open(await readFile(path), { passphrase });
   const events = player.query();
   assert.equal(events.length, session.eventCount, "Incomplete stopped session");
-  assert.equal(events.filter((e) => e.type === "user.click").length, 1);
+  assert.equal(events.filter((e) => e.type === "user.click").length, 1 + navigations);
   assert.equal(events.filter((e) => e.type === "error.exception").length, 1);
   assert(events.some((e) => e.type === "console.entry"));
   const config = events.find((e) => e.type === "meta.config").data;
@@ -260,6 +282,7 @@ async function exercise(id, url, { reloadPage = false, mode = "lite", idle = fal
   console.log("Store archive verified", {
     mode,
     reloadPage,
+    navigations,
     idle,
     events: events.length,
     screenshots: shots.length

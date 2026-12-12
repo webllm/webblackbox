@@ -134,6 +134,7 @@ export function installInjectedLiteCaptureHooks(options: InjectedHooksOptions = 
     const detail = (event as CustomEvent<InjectedCaptureConfig>).detail;
 
     if (typeof detail?.active === "boolean") {
+      if (captureActive && !detail.active) flushPendingCaptureEvents();
       captureActive = detail.active;
     }
 

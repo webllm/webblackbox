@@ -75,6 +75,8 @@ export class WebBlackboxLiteSdk {
 
   private recording = false;
 
+  private pendingStop?: Promise<void>;
+
   private disposed = false;
 
   /**
@@ -174,6 +176,7 @@ export class WebBlackboxLiteSdk {
   /** Starts the capture pipeline and begins recording if not already active. */
   public async start(): Promise<void> {
     this.assertNotDisposed();
+    if (this.pendingStop) await this.pendingStop;
 
     if (!this.started) {
       await this.pipeline.start();
@@ -203,7 +206,12 @@ export class WebBlackboxLiteSdk {
   /** Stops active capture and flushes all queued raw/normalized events. */
   public async stop(): Promise<void> {
     this.assertNotDisposed();
+    return (this.pendingStop ??= this.finishStop().finally(() => {
+      this.pendingStop = undefined;
+    }));
+  }
 
+  private async finishStop(): Promise<void> {
     if (!this.started) {
       return;
     }
@@ -212,6 +220,7 @@ export class WebBlackboxLiteSdk {
       this.recording = false;
       this.session.endedAt = Date.now();
       this.syncInjectedHookConfig(false);
+      await this.captureAgent.drainInjectedEvents();
       this.captureAgent.setRecordingStatus({
         active: false,
         sid: this.sid,

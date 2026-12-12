@@ -230,7 +230,10 @@ describe("LiteCaptureAgent", () => {
     );
 
     expect(snapdomToBlobMock).not.toHaveBeenCalled();
-    expect(emitBatch).not.toHaveBeenCalled();
+    expect(emitBatch).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ rawType: "submit" })]),
+      true
+    );
 
     await vi.advanceTimersByTimeAsync(500);
 
@@ -1338,7 +1341,8 @@ describe("LiteCaptureAgent", () => {
     const { agent, emitBatch } = createAgent();
 
     clickLinkTarget();
-    agent.flush();
+    // The page can unload before the next timer or an explicit flush.
+    expect(emitBatch).toHaveBeenCalledTimes(1);
 
     const clickEvent = emitBatch.mock.calls
       .flatMap((call) => {

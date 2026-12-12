@@ -297,6 +297,16 @@ describe("injected-hooks", () => {
     expect(captured.some((message) => message.rawType === "console")).toBe(false);
   });
 
+  it("posts queued events synchronously before deactivating the page hooks", () => {
+    installInjectedLiteCaptureHooks({ flag: "__WB_TEST_DRAIN__" });
+    captured.length = 0;
+    console.info("before-stop");
+    window.dispatchEvent(
+      new CustomEvent(INJECTED_CAPTURE_CONFIG_EVENT, { detail: { active: false } })
+    );
+    expect(captured.some((event) => event.rawType === "console")).toBe(true);
+  });
+
   it("does not patch page-side network hooks when captureNetwork is disabled", async () => {
     const flag = "__WB_TEST_INJECTED_NETWORK_DISABLED__";
     window.fetch = vi.fn(async () => new Response("ok")) as typeof fetch;

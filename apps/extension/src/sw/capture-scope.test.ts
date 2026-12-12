@@ -1,11 +1,41 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  shouldAllowStopDrainContentEvent,
   shouldStopForCaptureScopeOriginChange,
   shouldStopForEnterpriseOriginPolicy
 } from "./capture-scope.js";
 
 describe("capture-scope", () => {
+  it("drains only the matching tab and session through the stop boundary, plus final snapshots", () => {
+    const session = { sid: "current", tabId: 1, startedAt: 10, stopRequestedAt: 40 };
+    const click = {
+      source: "content" as const,
+      rawType: "click",
+      sid: "current",
+      tabId: 1,
+      t: 40,
+      mono: 1,
+      payload: {}
+    };
+    expect(shouldAllowStopDrainContentEvent(session, click)).toBe(true);
+    expect(
+      shouldAllowStopDrainContentEvent(session, { ...click, rawType: "pageError", t: 30 })
+    ).toBe(true);
+    expect(
+      shouldAllowStopDrainContentEvent(session, { ...click, rawType: "screenshot", t: 44 })
+    ).toBe(true);
+    for (const change of [
+      { sid: "previous" },
+      { tabId: 2 },
+      { t: 9 },
+      { t: 41 },
+      { t: NaN },
+      { source: "cdp" as const }
+    ]) {
+      expect(shouldAllowStopDrainContentEvent(session, { ...click, ...change })).toBe(false);
+    }
+  });
   it("honors capture policy origin-change stops outside activeTab builds", () => {
     expect(
       shouldStopForCaptureScopeOriginChange({

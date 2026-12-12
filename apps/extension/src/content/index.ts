@@ -43,6 +43,10 @@ chromeApi?.runtime?.onMessage.addListener((message, _sender, respond) => {
   }
 
   const status = message as ExtensionOutboundMessage;
+  if ((message as { kind?: string })?.kind === "sw.content-ping") {
+    respond({ ready: true });
+    return false;
+  }
   const handling = handleSwMessage(status);
   if (window.top === window && status?.kind === "sw.recording-status" && status.active) {
     void handling.then(
@@ -54,10 +58,21 @@ chromeApi?.runtime?.onMessage.addListener((message, _sender, respond) => {
   return false;
 });
 
-window.addEventListener("beforeunload", cleanup);
-window.addEventListener("pagehide", cleanup, { once: true });
+// beforeunload can be cancelled. Tear down only on pagehide and resync
+// when the browser restores this document from the back/forward cache.
+window.addEventListener("beforeunload", flushBeforeUnload, true);
+window.addEventListener("pagehide", cleanup, true);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) void requestRecordingStatusOnce();
+});
+
+function flushBeforeUnload(): void {
+  captureAgent?.flush();
+  flushAllPendingEvents();
+}
 
 function cleanup(): void {
+  flushBeforeUnload();
   recordingActive = false;
   recordingStatusVersion += 1;
   stopPortReconnect();
@@ -201,7 +216,7 @@ function flushPendingEvents(): void {
   }
 }
 
-async function flushAllPendingEvents(): Promise<void> {
+function flushAllPendingEvents(): void {
   stopPendingEventFlush();
 
   while (contentPort && recordingActive && pendingEvents.length > 0) {
@@ -211,15 +226,16 @@ async function flushAllPendingEvents(): Promise<void> {
   }
 }
 
-function emitBatch(events: RawRecorderEvent[]): void {
+function emitBatch(events: RawRecorderEvent[], beforeNavigation = false): void {
   if (events.length === 0) {
     return;
   }
 
   queuePendingEvents(events);
 
-  if (!contentPort) {
-    connectContentPort();
+  if (!contentPort) connectContentPort();
+  if (beforeNavigation) {
+    flushAllPendingEvents();
     return;
   }
 
@@ -290,19 +306,14 @@ async function handleSwMessage(message: ExtensionOutboundMessage): Promise<void>
       const agent = captureAgent;
 
       if (wasRecording && agent) {
-        await agent.prepareStopCapture();
+        await Promise.all([agent.drainInjectedEvents(), agent.prepareStopCapture()]);
 
         if (statusVersion !== recordingStatusVersion) {
           return;
         }
 
         agent.setRecordingStatus(nextState);
-        await flushAllPendingEvents();
-
-        if (statusVersion !== recordingStatusVersion) {
-          return;
-        }
-
+        flushAllPendingEvents();
         emitStopDrained(nextState.sid);
       } else if (agent) {
         agent.setRecordingStatus(nextState);

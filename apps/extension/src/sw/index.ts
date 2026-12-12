@@ -68,6 +68,7 @@ import {
   transformResponseBodyForCapture
 } from "./body-capture-utils.js";
 import {
+  shouldAllowStopDrainContentEvent,
   shouldStopForCaptureScopeOriginChange,
   shouldStopForEnterpriseOriginPolicy as shouldStopForEnterpriseOriginPolicyInput
 } from "./capture-scope.js";
@@ -115,6 +116,7 @@ type SessionRuntime = {
   note?: string;
   config: typeof DEFAULT_RECORDER_CONFIG;
   startedAt: number;
+  stopRequestedAt?: number;
   stoppedAt?: number;
   recorder: WebBlackboxRecorder;
   pipeline: SessionPipelineClient;
@@ -449,13 +451,6 @@ const EXPORT_AUDIT_STORAGE_KEY = "webblackbox.audit.exports";
 const EXPORT_AUDIT_MAX_EVENTS = 200;
 const EXPIRY_ALARM_PREFIX = "recording-expiry:";
 const ACTION_SCREENSHOT_RAW_TYPES = new Set(["click", "dblclick", "submit", "marker"]);
-const STOP_DRAIN_CONTENT_RAW_TYPES = new Set([
-  "snapshot",
-  "localStorageSnapshot",
-  "indexedDbSnapshot",
-  "cookieSnapshot",
-  "screenshot"
-]);
 const PERF_LOG_FLAG = "__WEBBLACKBOX_PERF__";
 const PORT_DEBUG_LOG_FLAG = "__WEBBLACKBOX_DEBUG_PORT__";
 const PERF_WARN_MS = 40;
@@ -561,6 +556,7 @@ async function syncContentPortStateOnConnect(port: PortLike): Promise<void> {
 
   if (
     !runtime ||
+    runtime.stopping ||
     runtime.stoppedAt ||
     (port.sender?.frameId && !runtime.config.capturePolicy?.scope.includeSubframes)
   ) {
@@ -585,6 +581,7 @@ function syncContentPortRecordingState(port: PortLike): void {
 
   if (
     !runtime ||
+    runtime.stopping ||
     runtime.stoppedAt ||
     (port.sender?.frameId && !runtime.config.capturePolicy?.scope.includeSubframes)
   ) {
@@ -797,7 +794,7 @@ async function handleInboundMessage(
 
     const runtime = sessionsByTab.get(tabId);
 
-    if (!runtime || runtime.stoppedAt) {
+    if (!runtime || runtime.stopping || runtime.stoppedAt) {
       return {
         kind: "sw.recording-status",
         active: false
@@ -1120,8 +1117,17 @@ async function stopSession(tabId: number): Promise<void> {
 
 async function finishStopping(runtime: SessionRuntime): Promise<void> {
   const tabId = runtime.tabId;
+  runtime.stopRequestedAt = Date.now();
   runtime.stopping = true;
   const stopDrainAck = createStopDrainAck(runtime);
+  await notifyTabStatus(
+    tabId,
+    false,
+    runtime.sid,
+    runtime.mode,
+    toStatusSampling(runtime),
+    runtime.config.capturePolicy
+  );
   await stopScreenRecording(runtime, "session-stop").catch((error) => {
     console.warn("[WebBlackbox] failed to stop screen recording", error);
   });
@@ -1137,14 +1143,6 @@ async function finishStopping(runtime: SessionRuntime): Promise<void> {
     await setRecordingBadge();
   }
 
-  await notifyTabStatus(
-    tabId,
-    false,
-    runtime.sid,
-    runtime.mode,
-    toStatusSampling(runtime),
-    runtime.config.capturePolicy
-  );
   broadcast({
     kind: "sw.recording-status",
     active: false,
@@ -1156,6 +1154,7 @@ async function finishStopping(runtime: SessionRuntime): Promise<void> {
   await persistRuntimeState();
   notifyOffscreenPipelineStatus();
   await stopDrainAck;
+  await runtime.queue;
   await flushBufferedPipelineEvents(runtime);
   await runtime.queue;
   await runtime.pipeline.flush();
@@ -1372,17 +1371,6 @@ function ingestRawEvent(rawEvent: RawRecorderEvent): void {
   }
 
   runtime.recorder.ingest(nextRawEvent);
-}
-
-function shouldAllowStopDrainContentEvent(
-  runtime: SessionRuntime,
-  rawEvent: RawRecorderEvent
-): boolean {
-  return (
-    rawEvent.source === "content" &&
-    rawEvent.sid === runtime.sid &&
-    STOP_DRAIN_CONTENT_RAW_TYPES.has(rawEvent.rawType)
-  );
 }
 
 function shouldSkipFullModeContentRawEvent(
@@ -4087,7 +4075,13 @@ async function ensureInjectedHooks(tabId: number): Promise<void> {
 }
 
 async function ensureContentScriptInjected(tabId: number): Promise<void> {
-  if (!manifestDeclaresStaticContentScript()) await injectCaptureScript(tabId, "ISOLATED");
+  if (manifestDeclaresStaticContentScript()) return;
+  // An activeTab injection survives stop/start and back/forward restoration.
+  // Reinitializing it would reset the queues and register duplicate listeners.
+  const existing = await chromeApi?.tabs
+    ?.sendMessage(tabId, { kind: "sw.content-ping" }, { frameId: 0 })
+    .catch(() => undefined);
+  if (asRecord(existing)?.ready !== true) await injectCaptureScript(tabId, "ISOLATED");
 }
 
 function manifestDeclaresStaticContentScript(): boolean {

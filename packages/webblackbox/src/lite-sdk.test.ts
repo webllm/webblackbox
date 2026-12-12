@@ -41,6 +41,8 @@ const mockRuntime = vi.hoisted(() => {
       this.options.emitBatch(events);
     }
 
+    public async drainInjectedEvents(): Promise<void> {}
+
     public flush(): void {
       this.flushCalls += 1;
     }

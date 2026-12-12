@@ -34,7 +34,7 @@ export type LiteCaptureState = {
  */
 export type LiteCaptureAgentOptions = {
   /** Emits a normalized batch of raw recorder events. */
-  emitBatch: (events: RawRecorderEvent[]) => void;
+  emitBatch: (events: RawRecorderEvent[], beforeNavigation?: boolean) => void;
   /** Optional marker callback used by custom hosts. */
   onMarker?: (message: string) => void;
   /** Toggles in-page recording indicator UI. */

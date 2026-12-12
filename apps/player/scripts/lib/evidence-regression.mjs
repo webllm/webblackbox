@@ -228,6 +228,27 @@ export async function verifyEvidenceWorkflows({
   assert.ok(response && start && trigger);
   assert.equal(trigger.data.target.text, undefined);
 
+  await visit(new URL("fixtures/draft.html?immediate", playerUrl).href, "window.ready === true");
+  const stopped = await client.evaluate(`(async()=>{
+    const field = document.querySelector("input");
+    field.click();
+    await fetch("/api/xhr/good");
+    console.error("synthetic final message");
+    window.dispatchEvent(new ErrorEvent("error", { message: "synthetic final error", lineno: 1 }));
+    const exporting = sdk.export({passphrase:${JSON.stringify(passphrase)}});
+    field.click();
+    const {bytes} = await exporting;
+    return btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(""));
+  })()`);
+  const finalReader = await WebBlackboxPlayer.open(Buffer.from(stopped, "base64"), { passphrase });
+  for (const type of ["user.click", "network.response", "console.entry", "error.exception"]) {
+    assert.equal(
+      finalReader.events.filter((e) => e.type === type).length,
+      1,
+      "Immediate stop lost or duplicated " + type
+    );
+  }
+
   await visit(new URL("fixtures/draft.html?xhr", playerUrl).href, "window.ready === true");
   const outcomes = await client.evaluate(`(async () => {
     const xhr = new XMLHttpRequest();

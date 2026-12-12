@@ -198,6 +198,7 @@ export class LiteCaptureAgent {
   private readonly selectorSalt = createSelectorSalt();
   private droppedLowPriorityEvents = 0;
   private disposed = false;
+  private stopRequestedAt?: number;
   private pendingQuietRecoverySummary = false;
 
   /** Creates and installs capture hooks for the current page context. */
@@ -214,6 +215,7 @@ export class LiteCaptureAgent {
     }
 
     const wasRecording = this.recordingActive;
+    if (state.active) this.stopRequestedAt = undefined;
 
     if (state.active && !wasRecording) {
       this.hasDomSnapshot = false;
@@ -304,6 +306,31 @@ export class LiteCaptureAgent {
     this.drainBufferedEvents();
   }
 
+  /** Stop collecting new input and receive messages posted before hook deactivation. */
+  public async drainInjectedEvents(): Promise<void> {
+    if (this.disposed || !this.recordingActive) return;
+    this.stopRequestedAt = Date.now();
+    this.stopMutationAndSnapshots();
+
+    // postMessage tasks to the same window are ordered. Wait for our own
+    // message to arrive after the page hook's final batch, even with no timer
+    // tick between the last action and stop. A frozen document may not reply.
+    const barrier = "webblackbox:drain:" + createSelectorSalt();
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(done, 250);
+      function done(): void {
+        clearTimeout(timeout);
+        window.removeEventListener("message", onMessage);
+        resolve();
+      }
+      function onMessage(event: MessageEvent): void {
+        if (event.source === window && event.data === barrier) done();
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage(barrier, "*");
+    });
+  }
+
   /** Completes any in-flight screenshot and captures one final frame if none was recorded yet. */
   public async prepareStopCapture(): Promise<void> {
     if (this.disposed || !this.recordingActive) {
@@ -392,6 +419,7 @@ export class LiteCaptureAgent {
   }): void {
     // Only the isolated renderer can supply screenshots, never page messages.
     if (event.rawType === "screenshot") return;
+    if (this.stopRequestedAt !== undefined && (!event.t || event.t > this.stopRequestedAt)) return;
     this.queueRawEvent({
       source: "content",
       rawType: event.rawType,
@@ -429,7 +457,9 @@ export class LiteCaptureAgent {
       (event: MouseEvent) => {
         this.markUserActivity();
         this.trackPointer(event.clientX, event.clientY);
-        this.queueEvent("click", this.createClickPayload(event));
+        const link = resolveNavigationTarget(event.target);
+        this.queueEvent("click", this.createClickPayload(event, link));
+        if (link) this.drainBufferedEvents(true);
       },
       INPUT_OPTIONS_TRUE
     );
@@ -537,6 +567,7 @@ export class LiteCaptureAgent {
         this.queueEvent("submit", {
           target: this.resolveTargetPayload(event.target, "fast")
         });
+        this.drainBufferedEvents(true);
       },
       INPUT_OPTIONS_TRUE
     );
@@ -1893,9 +1924,10 @@ export class LiteCaptureAgent {
     );
   }
 
-  private createClickPayload(event: MouseEvent): Record<string, unknown> {
-    const navigationTarget = resolveNavigationTarget(event.target);
-
+  private createClickPayload(
+    event: MouseEvent,
+    navigationTarget = resolveNavigationTarget(event.target)
+  ): Record<string, unknown> {
     return {
       x: event.clientX,
       y: event.clientY,
@@ -2020,7 +2052,7 @@ export class LiteCaptureAgent {
     );
   }
 
-  private drainBufferedEvents(): void {
+  private drainBufferedEvents(beforeNavigation = false): void {
     if (this.flushTimer > 0) {
       clearTimeout(this.flushTimer);
       this.flushTimer = 0;
@@ -2037,7 +2069,8 @@ export class LiteCaptureAgent {
         break;
       }
 
-      this.options.emitBatch(events);
+      if (beforeNavigation) this.options.emitBatch(events, true);
+      else this.options.emitBatch(events);
     }
   }
 
@@ -2147,7 +2180,7 @@ export class LiteCaptureAgent {
     options?: AddEventListenerOptions
   ): void {
     const wrapped: EventListener = (event) => {
-      listener(event as TEvent);
+      if (this.stopRequestedAt === undefined || type === "message") listener(event as TEvent);
     };
 
     target.addEventListener(type, wrapped, options);
