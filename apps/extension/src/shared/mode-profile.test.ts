@@ -1,9 +1,11 @@
 import { DEFAULT_RECORDER_CONFIG } from "@webblackbox/protocol";
+import { usesPageDiagnostics } from "./capture-sources.js";
 import { describe, expect, it } from "vitest";
 
 import {
   MODE_PRODUCT_PROFILES,
   applyModeProductBoundary,
+  applyCaptureCapabilities,
   shouldInjectPageHooksForMode
 } from "./mode-profile.js";
 
@@ -66,6 +68,30 @@ describe("mode-profile", () => {
     expect(next.capturePolicy?.mode).toBe("lab");
     expect(next.capturePolicy?.categories.screenshots).toBe("allow");
     expect(next.capturePolicy?.categories.cdp).toBe("full");
+  });
+
+  it("records the effective capabilities of store Full without relaxing enterprise caps", () => {
+    const full = applyModeProductBoundary("full", DEFAULT_RECORDER_CONFIG);
+    const policy = full.capturePolicy!;
+    policy.categories.network = "body-allowlist";
+    policy.categories.screenshots = "masked";
+    policy.categories.screenRecordings = "off";
+    const store = applyCaptureCapabilities(full, ["activeTab", "scripting"]);
+    expect(store.capturePolicy?.categories).toMatchObject({
+      network: "metadata",
+      cdp: "off",
+      screenshots: "masked",
+      screenRecordings: "off"
+    });
+    expect(store.sampling.bodyCaptureMaxBytes).toBe(0);
+    expect(usesPageDiagnostics(store.mode, store.capturePolicy)).toBe(true);
+    expect(applyCaptureCapabilities(full, ["debugger"])).toBe(full);
+    expect(usesPageDiagnostics(full.mode, policy)).toBe(false);
+    policy.categories.cdp = "off";
+    expect(applyCaptureCapabilities(full, ["debugger"]).capturePolicy?.categories.network).toBe(
+      "metadata"
+    );
+    expect(usesPageDiagnostics(full.mode, policy)).toBe(true);
   });
 
   it("injects page hooks for both shipped capture modes", () => {

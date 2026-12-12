@@ -88,6 +88,8 @@ The extension consists of multiple main components:
 
 ## Permissions
 
+The store ZIP uses temporary `activeTab` access, `scripting`, `tabCapture`, `downloads`, `alarms`, `storage`, and `offscreen`. Users grant page access through the extension action. The developer build has additional capabilities described below.
+
 | Permission   | Purpose                                          |
 | ------------ | ------------------------------------------------ |
 | `debugger`   | CDP access for network, runtime, and page events |
@@ -156,11 +158,11 @@ Build entries:
 ### Recording
 
 1. User clicks **Start** in popup
-2. Service worker creates session, attaches CDP debugger, initializes recorder
-3. `content.js` is already present as a manifest `document_start` content script across frames
-4. Injected content capture begins streaming user events and DOM summaries
-5. In `lite` mode, injected script captures console/network/storage events
-6. CDP provides network, runtime exception, and page navigation events
+2. The service worker resolves capture capabilities and applies enterprise limits.
+3. The store build injects the content script on demand. The developer build uses a static content script.
+4. The top frame acknowledges capture startup. A required debugger or script failure aborts startup.
+5. Page hooks provide console and exception events in Lite and in Full without CDP. Store network capture covers page fetch and XHR metadata.
+6. Developer Full uses CDP for browser network, exception, and navigation events.
 7. Service worker normalizes all events through the recorder
 8. Normalized events are batched and sent to the offscreen pipeline
 9. Pipeline chunks, indexes, and stores events
@@ -196,9 +198,9 @@ The extension uses `@webblackbox/protocol`'s `RecorderConfig` for all settings. 
   - initial DOM/storage/screenshot capture is deferred briefly after start so the tab does not stall at record activation
   - hot listeners, observers, and page-side capture loops stay inactive until recording is enabled, even though `content.js` is loaded at `document_start`
 - `full`: same perf-freeze disable + stricter sampling/body-capture limits
-  - page-side heavy capture loops (SnapDOM screenshots, outerHTML snapshots, storage snapshots) are skipped to reduce main-thread impact
-  - `injected` fetch/xhr/console patching is not enabled (CDP is the primary source in full mode)
-  - screenshot/trace artifacts are still captured from the SW/CDP pipeline path
+  - Both builds skip page-side DOM and storage snapshot loops and can opt into tab recording.
+  - Store Full uses DOM-rendered screenshots and page diagnostics. Browser-level requests, response bodies, CDP traces and storage snapshots are unavailable. DOM rendering may omit embedded or protected media.
+  - Developer Full uses CDP when permitted. Masked screenshots use the DOM renderer so sensitive elements can be excluded before rendering. If policy disables CDP, page diagnostics and browser request metadata remain available.
 
 Body capture sizing note:
 

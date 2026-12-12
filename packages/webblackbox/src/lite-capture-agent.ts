@@ -97,7 +97,6 @@ const FULL_MODE_SKIPPED_RAW_TYPES = new Set([
   "vitals",
   "longtask",
   "snapshot",
-  "screenshot",
   "localStorageSnapshot",
   "indexedDbSnapshot",
   "cookieSnapshot"
@@ -822,12 +821,11 @@ export class LiteCaptureAgent {
   }
 
   private shouldCaptureScreenshots(): boolean {
-    return (
-      this.mode !== "full" &&
-      this.isTopLevelFrame &&
-      this.sampling.screenshotIdleMs > 0 &&
-      this.capturePolicy.categories.screenshots !== "off"
-    );
+    const { screenshots, cdp } = this.capturePolicy.categories;
+    if (!this.isTopLevelFrame || screenshots === "off") return false;
+    return this.mode === "full"
+      ? cdp === "off" || screenshots === "masked"
+      : this.sampling.screenshotIdleMs > 0;
   }
 
   private shouldCaptureMutationSignals(): boolean {
@@ -877,8 +875,15 @@ export class LiteCaptureAgent {
       }, snapshotIntervalMs);
     }
 
-    if (this.screenshotTimer === 0 && this.shouldCaptureScreenshots()) {
-      const screenshotIntervalMs = Math.max(250, Math.round(this.sampling.screenshotIdleMs));
+    if (
+      this.screenshotTimer === 0 &&
+      this.sampling.screenshotIdleMs > 0 &&
+      this.shouldCaptureScreenshots()
+    ) {
+      const screenshotIntervalMs = Math.max(
+        this.mode === "full" ? 12_000 : 250,
+        Math.round(this.sampling.screenshotIdleMs)
+      );
       this.screenshotTimer = window.setInterval(() => {
         this.scheduleScreenshotCapture("interval");
       }, screenshotIntervalMs);
@@ -1850,6 +1855,12 @@ export class LiteCaptureAgent {
       ...(screenshotMasked ? { screenshotMasked: true as const } : {}),
       payload
     });
+    if (
+      this.mode === "full" &&
+      (rawType === "click" || rawType === "dblclick" || rawType === "submit")
+    ) {
+      this.scheduleScreenshotCapture("action:" + rawType);
+    }
   }
 
   private queueRawEvent(event: RawRecorderEvent): void {

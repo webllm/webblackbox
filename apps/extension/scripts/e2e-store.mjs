@@ -27,6 +27,7 @@ const server = createServer((request, response) => {
     <button onclick="save()">Save</button>
     <script>
       function save() {
+        console.error("private-exception-marker");
         fetch("/api/save?note=private-query-marker", {
           method: "POST", headers: { "X-Example": "private-header-marker" },
           body: "private-body-marker"
@@ -135,7 +136,7 @@ async function unpack() {
   assert(!manifest.host_permissions && !manifest.content_scripts);
 }
 
-async function exercise(id, url, reloadPage) {
+async function exercise(id, url, { reloadPage = false, mode = "lite" } = {}) {
   const controls = await open(`chrome-extension://${id}/sessions.html`);
   const page = await open(url);
   const message = (data) =>
@@ -146,13 +147,27 @@ async function exercise(id, url, reloadPage) {
     return targetInfos.find((target) => target.url === url);
   });
   await send("Target.activateTarget", { targetId: page.targetId });
+  if (mode === "full") {
+    const tabId = await controls.evaluate(
+      "chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab.id)"
+    );
+    const denied = await message({ kind: "ui.start", mode, tabId });
+    assert.equal(denied.ok, false, "A tab without activeTab access must fail to start");
+    assert(!(await sessions()).some((row) => row.tabId === tabId));
+  }
   await send("Extensions.triggerAction", { id, targetId });
   const tabId = await until("activeTab access", () =>
     controls.evaluate(
       `chrome.tabs.query({}).then(tabs=>tabs.find(t=>t.url===${JSON.stringify(url)})?.id)`
     )
   );
-  const start = await message({ kind: "ui.start", mode: "lite", tabId, reloadPage });
+  const start = await message({
+    kind: "ui.start",
+    mode,
+    tabId,
+    reloadPage,
+    visualCapture: "screenshots"
+  });
   assert.equal(start.ok, true, start.error);
   await until("recording after start", () =>
     page
@@ -183,6 +198,21 @@ async function exercise(id, url, reloadPage) {
   const events = player.query();
   assert.equal(events.filter((e) => e.type === "user.click").length, 1);
   assert.equal(events.filter((e) => e.type === "error.exception").length, 1);
+  assert(events.some((e) => e.type === "console.entry"));
+  const config = events.find((e) => e.type === "meta.config").data;
+  assert.equal(config.mode, mode);
+  assert.equal(config.capturePolicy.categories.cdp, "off");
+  assert.equal(config.capturePolicy.categories.network, "metadata");
+  assert.equal(config.sampling.bodyCaptureMaxBytes, 0);
+  const shots = events.filter((e) => e.type === "screen.screenshot");
+  if (mode === "full") {
+    assert(shots.length > 0, "Missing Full screenshot");
+    for (const shot of shots) {
+      assert(!shot.data.dataUrl);
+      const image = await player.getBlob(shot.data.shotId);
+      assert(image?.mime.startsWith("image/") && image.bytes.length > 0);
+    }
+  } else assert.equal(shots.length, 0);
   assert(!events.some((e) => e.type === "network.body"));
   assert.doesNotMatch(
     JSON.stringify(events),
@@ -198,7 +228,12 @@ async function exercise(id, url, reloadPage) {
     assert.equal(requests[0].status, 503);
   }
   assert(!(await sessions()).some((row) => row.sid === session.sid));
-  console.log("Store archive verified", { reloadPage, events: events.length });
+  console.log("Store archive verified", {
+    mode,
+    reloadPage,
+    events: events.length,
+    screenshots: shots.length
+  });
   await rm(path);
   for (const target of [page, controls])
     await send("Target.closeTarget", { targetId: target.targetId });
@@ -213,7 +248,9 @@ try {
   console.log((await send("Browser.getVersion")).product);
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   const { id } = await send("Extensions.loadUnpacked", { path: extension });
-  for (const reload of [false, true]) await exercise(id, url, reload);
+  await exercise(id, url);
+  await exercise(id, url, { reloadPage: true });
+  await exercise(id, url, { mode: "full" });
 } finally {
   server.closeAllConnections();
   server.close();

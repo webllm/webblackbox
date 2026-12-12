@@ -18,9 +18,9 @@ In addition, runtime capture now prefers lower page-thread overhead:
 - extension `lite` defers heavy start-of-recording DOM/storage/screenshot capture to avoid foreground-tab activation jank
 - extension `lite` keeps idle screenshots disabled by default; set a positive `screenshotIdleMs` only when screenshots are explicitly allowed
 - extension `content.js` is present at `document_start`, but its hot listeners and observers stay dormant until recording becomes active
-- extension `full` mode keeps heavy screenshot/DOM/storage capture on the SW/CDP side
-- content-script side in `full` mode skips page-thread SnapDOM/outerHTML/storage snapshot loops
-- extension `full` mode does not inject fetch/xhr/console hooks into the page
+- Developer Full uses CDP for browser diagnostics and skips page fetch, XHR, and console hooks when CDP is enabled.
+- Store Full captures page error and fetch/XHR metadata with no response bodies. Full skips page-side storage and outerHTML snapshot loops in both builds.
+- Full uses SnapDOM for enabled screenshots when CDP is unavailable or policy requires masking. Periodic Full screenshots have a 12-second minimum interval.
 - pipeline ingest is batched across SW ↔ offscreen and webblackbox recorder ↔ pipeline boundaries
 - pipeline drain is chunked to avoid giant `postMessage` payloads during stop/export
 - injected network body capture is rate-limited and gated by runtime config to reduce page jank

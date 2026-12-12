@@ -20,6 +20,8 @@ The store-safe profile does not request `debugger`, persistent `<all_urls>` host
 
 After activation, the store build observes page fetch and XMLHttpRequest metadata such as sanitized URLs, methods, status codes, and timing.
 
+Full mode also records page errors. Users can select DOM-rendered screenshots, a tab recording, both, or neither. These images and videos may contain visible personal information. DOM screenshots can omit embedded or protected media. The store build has no access to Chrome DevTools Protocol diagnostics or response bodies.
+
 Default capture masks or disables raw input values, DOM text, screenshots, storage values, cookies, raw headers, request bodies, and response bodies. Exports include a privacy manifest and scanner result.
 
 The extension encrypts recorded data in the Chrome profile. Users can enter a passphrase to encrypt a local export or leave it blank for a local plaintext copy. Public shares require an encrypted archive and a passing privacy scan. Archive passphrases stay with the user.

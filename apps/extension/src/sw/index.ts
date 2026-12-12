@@ -45,7 +45,8 @@ import {
   normalizePerformanceBudget,
   type PerformanceBudgetConfig
 } from "../shared/performance-budget.js";
-import { shouldInjectPageHooksForMode } from "../shared/mode-profile.js";
+import { usesPageDiagnostics } from "../shared/capture-sources.js";
+import { applyCaptureCapabilities, shouldInjectPageHooksForMode } from "../shared/mode-profile.js";
 import {
   applyEnterprisePolicyToRecorderConfig,
   ENTERPRISE_POLICY_STORAGE_KEY,
@@ -399,11 +400,13 @@ const SKIPPED_FULL_MODE_CONTENT_RAW_TYPES = new Set([
   "vitals",
   "longtask",
   "snapshot",
-  "screenshot",
   "localStorageSnapshot",
   "indexedDbSnapshot",
   "cookieSnapshot",
   "networkBody",
+  "notice"
+]);
+const PAGE_DIAGNOSTIC_TYPES = new Set([
   "fetch",
   "xhr",
   "fetchError",
@@ -411,8 +414,7 @@ const SKIPPED_FULL_MODE_CONTENT_RAW_TYPES = new Set([
   "pageError",
   "unhandledrejection",
   "resourceError",
-  "sse",
-  "notice"
+  "sse"
 ]);
 const FULL_MODE_FOLLOWUP_METHODS = new Set([
   "Target.attachedToTarget",
@@ -906,13 +908,16 @@ async function startSession(
     mode,
     options.visualCapture
   );
-  const recorderConfig = applyEnterprisePolicyToRecorderConfig(
-    withSessionCapturePolicy(loadedRecorderConfig, {
-      tabId,
-      origin: sessionOrigin,
-      startedAt
-    }),
-    enterprisePolicy
+  const recorderConfig = applyCaptureCapabilities(
+    applyEnterprisePolicyToRecorderConfig(
+      withSessionCapturePolicy(loadedRecorderConfig, {
+        tabId,
+        origin: sessionOrigin,
+        startedAt
+      }),
+      enterprisePolicy
+    ),
+    chromeApi?.runtime?.getManifest?.().permissions ?? []
   );
   const performanceBudget = await loadPerformanceBudgetConfig();
   const metadata: SessionMetadata = {
@@ -935,7 +940,7 @@ async function startSession(
   sessionsByTab.set(tabId, runtime);
   sessionsBySid.set(sid, runtime);
 
-  if (mode === "lite") {
+  if (usesPageDiagnostics(mode, recorderConfig.capturePolicy)) {
     installLiteWebRequestCapture();
   }
 
@@ -949,28 +954,26 @@ async function startSession(
     payload: recorderConfig
   });
 
-  if (shouldInjectHooksForMode(mode)) {
-    await ensureContentScriptInjected(tabId);
-    await ensureInjectedHooks(tabId);
-  }
-
-  if (mode === "full" && recorderConfig.capturePolicy?.categories.cdp !== "off") {
-    await attachCdp(runtime);
-  }
-
-  if (shouldStartScreenRecording(runtime)) {
-    try {
-      await startScreenRecording(runtime);
-    } catch (error) {
-      await stopSession(tabId);
-      throw error;
-    }
-  }
-
   const sampling = toStatusSampling(runtime);
+  try {
+    if (shouldInjectHooksForMode(mode)) {
+      await ensureContentScriptInjected(tabId);
+      await ensureInjectedHooks(tabId);
+    }
+    if (mode === "full" && recorderConfig.capturePolicy?.categories.cdp !== "off") {
+      await attachCdp(runtime);
+    }
+    await notifyTabStatus(tabId, true, sid, mode, sampling, recorderConfig.capturePolicy, true);
+    if (shouldStartScreenRecording(runtime)) await startScreenRecording(runtime);
+  } catch (error) {
+    if (sessionsByTab.get(tabId) === runtime) {
+      await stopSession(tabId);
+      await disposeStoppedSession(runtime);
+    }
+    throw error;
+  }
 
   await setRecordingBadge();
-  await notifyTabStatus(tabId, true, sid, mode, sampling, recorderConfig.capturePolicy);
   broadcast({
     kind: "sw.recording-status",
     active: true,
@@ -1082,8 +1085,13 @@ async function restoreTabInstrumentationAfterNavigation(tabId: number): Promise<
     return;
   }
 
-  await ensureContentScriptInjected(tabId);
-  await ensureInjectedHooks(tabId);
+  try {
+    await ensureContentScriptInjected(tabId);
+    await ensureInjectedHooks(tabId);
+  } catch (error) {
+    console.warn("[WebBlackbox] could not restore page capture", error);
+    return;
+  }
   await notifyTabStatus(
     tabId,
     true,
@@ -1351,7 +1359,7 @@ function ingestRawEvent(rawEvent: RawRecorderEvent): void {
     return;
   }
 
-  if (runtime.mode === "full" && shouldCaptureActionScreenshot(nextRawEvent, runtime)) {
+  if (runtime.cdpRouter && shouldCaptureActionScreenshot(nextRawEvent, runtime)) {
     runtime.lastActionScreenshotMono = nextRawEvent.mono;
     enqueue(
       runtime,
@@ -1380,10 +1388,15 @@ function shouldSkipFullModeContentRawEvent(
   runtime: SessionRuntime,
   rawEvent: RawRecorderEvent
 ): boolean {
+  if (runtime.mode !== "full" || rawEvent.source !== "content") return false;
+  const policy = runtime.config.capturePolicy;
+  const pageDiagnostics = usesPageDiagnostics(runtime.mode, policy);
+  if (rawEvent.rawType === "screenshot") {
+    return !pageDiagnostics && policy?.categories.screenshots !== "masked";
+  }
   return (
-    runtime.mode === "full" &&
-    rawEvent.source === "content" &&
-    SKIPPED_FULL_MODE_CONTENT_RAW_TYPES.has(rawEvent.rawType)
+    SKIPPED_FULL_MODE_CONTENT_RAW_TYPES.has(rawEvent.rawType) ||
+    (!pageDiagnostics && PAGE_DIAGNOSTIC_TYPES.has(rawEvent.rawType))
   );
 }
 
@@ -1391,7 +1404,7 @@ function shouldMaterializeLiteContentEvent(
   runtime: SessionRuntime,
   rawEvent: RawRecorderEvent
 ): boolean {
-  if (runtime.mode !== "lite") {
+  if (runtime.mode !== "lite" && rawEvent.rawType !== "screenshot") {
     return false;
   }
 
@@ -2290,6 +2303,7 @@ async function recoverOffscreenSession(sid: string): Promise<void> {
 
 async function attachCdp(runtime: SessionRuntime): Promise<void> {
   let router: CdpRouter | null = null;
+  let attached = false;
 
   try {
     router = createCdpRouter(createChromeDebuggerTransport());
@@ -2353,6 +2367,7 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
     runtime.removeCdpListeners.push(unsubscribeEvent, unsubscribeDetach);
 
     await router.attach(runtime.tabId);
+    attached = true;
     if (frameScope) {
       const { frameTree } = await router.send<{ frameTree: FrameTree }>(
         { tabId: runtime.tabId },
@@ -2399,8 +2414,11 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
       }, screenshotIntervalMs);
     }
   } catch (error) {
-    await cleanupCdpInstrumentation(runtime, router);
-    console.warn("[WebBlackbox] failed to attach debugger", error);
+    await cleanupCdpInstrumentation(runtime, router, attached);
+    throw new Error(
+      "Could not start Full capture with the Chrome debugger. Close competing debugger sessions or use Lite.",
+      { cause: error }
+    );
   }
 }
 
@@ -4051,34 +4069,24 @@ function normalizeHashesManifest(value: unknown): HashesManifest {
   };
 }
 
+async function injectCaptureScript(tabId: number, world: "MAIN" | "ISOLATED"): Promise<void> {
+  if (!chromeApi?.scripting) throw new Error("Page capture requires the scripting API.");
+  await chromeApi.scripting.executeScript({
+    target: {
+      tabId,
+      allFrames: sessionsByTab.get(tabId)?.config.capturePolicy?.scope.includeSubframes === true
+    },
+    world,
+    files: [world === "MAIN" ? "injected.js" : "content.js"]
+  });
+}
+
 async function ensureInjectedHooks(tabId: number): Promise<void> {
-  await chromeApi?.scripting
-    ?.executeScript({
-      target: {
-        tabId,
-        allFrames: sessionsByTab.get(tabId)?.config.capturePolicy?.scope.includeSubframes === true
-      },
-      world: "MAIN",
-      files: ["injected.js"]
-    })
-    .catch(() => undefined);
+  await injectCaptureScript(tabId, "MAIN");
 }
 
 async function ensureContentScriptInjected(tabId: number): Promise<void> {
-  if (manifestDeclaresStaticContentScript()) {
-    return;
-  }
-
-  await chromeApi?.scripting
-    ?.executeScript({
-      target: {
-        tabId,
-        allFrames: sessionsByTab.get(tabId)?.config.capturePolicy?.scope.includeSubframes === true
-      },
-      world: "ISOLATED",
-      files: ["content.js"]
-    })
-    .catch(() => undefined);
+  if (!manifestDeclaresStaticContentScript()) await injectCaptureScript(tabId, "ISOLATED");
 }
 
 function manifestDeclaresStaticContentScript(): boolean {
@@ -4242,7 +4250,11 @@ function uninstallLiteWebRequestCaptureIfUnused(): void {
 
 function hasActiveLiteRuntime(): boolean {
   for (const runtime of sessionsByTab.values()) {
-    if (runtime.mode === "lite" && !runtime.stopping && !runtime.stoppedAt) {
+    if (
+      usesPageDiagnostics(runtime.mode, runtime.config.capturePolicy) &&
+      !runtime.stopping &&
+      !runtime.stoppedAt
+    ) {
       return true;
     }
   }
@@ -4262,7 +4274,7 @@ function resolveLiteRuntimeForWebRequest(
 
   if (
     !runtime ||
-    runtime.mode !== "lite" ||
+    !usesPageDiagnostics(runtime.mode, runtime.config.capturePolicy) ||
     runtime.stopping ||
     (frameId && frameId > 0 && !runtime.config.capturePolicy?.scope.includeSubframes)
   ) {
@@ -4369,21 +4381,19 @@ async function teardownCaptureInstrumentation(runtime: SessionRuntime): Promise<
 
 async function cleanupCdpInstrumentation(
   runtime: SessionRuntime,
-  router: CdpRouter | null
+  router: CdpRouter | null,
+  attached = true
 ): Promise<void> {
   if (runtime.screenshotInterval !== null) {
     clearInterval(runtime.screenshotInterval);
     runtime.screenshotInterval = null;
   }
 
-  if (router) {
-    await router.detach(runtime.tabId).catch(() => undefined);
-  }
-
   for (const dispose of runtime.removeCdpListeners.splice(0, runtime.removeCdpListeners.length)) {
     dispose();
   }
 
+  if (router && attached) await router.detach(runtime.tabId).catch(() => undefined);
   router?.dispose();
 
   if (runtime.cdpRouter === router) {
@@ -4795,10 +4805,6 @@ function withSessionCapturePolicy(
     config.capturePolicy ?? DEFAULT_RECORDER_CONFIG.capturePolicy ?? DEFAULT_CAPTURE_POLICY;
   const capturePolicy: CapturePolicy = {
     ...basePolicy,
-    categories:
-      config.mode === "lite" && !chromeApi?.webRequest
-        ? { ...basePolicy.categories, network: "metadata" }
-        : basePolicy.categories,
     consent: {
       ...basePolicy.consent,
       grantedAt: new Date(context.startedAt).toISOString()
@@ -5093,13 +5099,15 @@ async function notifyTabStatus(
   sid?: string,
   mode?: CaptureMode,
   sampling?: RecordingSampling,
-  capturePolicy?: CapturePolicy
+  capturePolicy?: CapturePolicy,
+  requireReady = false
 ): Promise<void> {
   if (!chromeApi?.tabs?.sendMessage) {
+    if (requireReady) throw new Error("Tab messaging is unavailable.");
     return;
   }
 
-  await chromeApi.tabs
+  const result = await chromeApi.tabs
     .sendMessage(
       tabId,
       {
@@ -5113,6 +5121,9 @@ async function notifyTabStatus(
       active && !capturePolicy?.scope.includeSubframes ? { frameId: 0 } : undefined
     )
     .catch(() => undefined);
+  if (requireReady && asRecord(result)?.sid !== sid) {
+    throw new Error("Page capture did not start. Reload the tab and try again.");
+  }
 }
 
 function adjustInFlightContentMessages(tabId: number, delta: 1 | -1): void {

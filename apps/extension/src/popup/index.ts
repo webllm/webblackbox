@@ -251,6 +251,12 @@ function render(container: HTMLElement): void {
   section.append(actions);
 
   section.append(createFullModeRecordingSection(startDisabled));
+  if (!chromeApi?.runtime?.getManifest?.().permissions?.includes("debugger")) {
+    const profile = document.createElement("p");
+    profile.className = "wb-popup__hint";
+    profile.textContent = t("popupFullPageCapture");
+    section.append(profile);
+  }
 
   const nav = document.createElement("div");
   nav.className = "wb-popup__nav";

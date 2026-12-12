@@ -25,10 +25,10 @@ export const MODE_PRODUCT_PROFILES: Record<CaptureMode, ModeProductProfile> = {
   full: {
     label: "Full",
     summary:
-      "Browser-assisted capture with CDP screenshots, optional tab recording, navigation, and richer diagnostics.",
-    signals: "CDP network / navigation / runtime errors plus page-side interaction hints",
+      "Optional tab recording with page diagnostics in the store build and CDP diagnostics in the developer build.",
+    signals: "interactions, network metadata, and runtime errors",
     heavyCapture:
-      "screenshots stay browser-side, tab recording requires explicit enablement, page-side fetch/xhr hooks remain disabled, body capture stays capped"
+      "store screenshots use the page DOM, developer builds can capture browser screenshots and capped response bodies"
   }
 };
 
@@ -76,6 +76,25 @@ function applyFullModeCapturePolicy(policy: CapturePolicy | undefined): CaptureP
       screenshots: "allow",
       screenRecordings: basePolicy.categories.screenRecordings,
       cdp: basePolicy.categories.cdp === "full" ? "full" : "safe-subset"
+    }
+  };
+}
+
+/** Resolve capabilities after enterprise caps, before persisting the effective policy. */
+export function applyCaptureCapabilities(
+  config: RecorderConfig,
+  permissions: readonly string[]
+): RecorderConfig {
+  const policy = config.capturePolicy ?? DEFAULT_CAPTURE_POLICY;
+  if (config.mode === "lite" && permissions.includes("webRequest")) return config;
+  if (config.mode === "full" && permissions.includes("debugger") && policy.categories.cdp !== "off")
+    return config;
+  return {
+    ...config,
+    sampling: { ...config.sampling, bodyCaptureMaxBytes: 0 },
+    capturePolicy: {
+      ...policy,
+      categories: { ...policy.categories, cdp: "off", network: "metadata" }
     }
   };
 }

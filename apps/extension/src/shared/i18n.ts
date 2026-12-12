@@ -45,6 +45,8 @@ const EXTENSION_MESSAGES = {
     popupBadgeIdle: "IDLE",
     popupStartLite: "Start Lite",
     popupStartFull: "Start Full",
+    popupFullPageCapture:
+      "Store Full captures page errors and fetch/XHR metadata. DOM screenshots and tab recording are optional. CDP diagnostics are unavailable.",
     popupFullVisualCaptureTitle: "Full visual capture",
     popupFullVisualScreenshots: "Screenshots",
     popupFullVisualRecording: "Recording",
@@ -92,7 +94,7 @@ const EXTENSION_MESSAGES = {
     optionsSnapshotIntervalMs: "DOM Snapshot Interval (ms)",
     optionsScreenshotIdleMs: "Screenshot Idle Interval (ms)",
     optionsScreenshotIdleHelp:
-      "Lite screenshots are disabled by default. Set a positive interval only when screenshots are explicitly allowed. Full mode uses this for browser-side screenshot cadence.",
+      "Lite screenshots are disabled by default. Set a positive interval only when screenshots are explicitly allowed. In Full mode this sets the interval for periodic screenshots.",
     optionsBodyCaptureMaxBytes: "Network Body Capture Max Bytes",
     optionsBodyCaptureHelp:
       "Lite keeps page-side response-body capture disabled. In the extension, this knob only affects the capped browser-side body capture path used by full mode.",
@@ -124,11 +126,11 @@ const EXTENSION_MESSAGES = {
     optionsLiteProfileHeavyCapture:
       "idle screenshots disabled by default, runtime DOM snapshots stay summary-only, page-side response-body capture disabled",
     optionsFullProfileSummary:
-      "Browser-assisted capture with CDP screenshots, navigation, and richer diagnostics.",
+      "Optional screenshots and tab recording with page diagnostics in the store build and CDP diagnostics in the developer build.",
     optionsFullProfileSignals:
-      "CDP network / navigation / runtime errors plus page-side interaction hints",
+      "Page interactions, runtime errors, and request metadata. Store network coverage is limited to fetch and XHR.",
     optionsFullProfileHeavyCapture:
-      "screenshots stay browser-side, page-side fetch/xhr hooks remain disabled, body capture stays capped",
+      "Store screenshots use the page DOM. Developer builds can capture browser screenshots and capped response bodies.",
     sessionsCountSummary: "{total} total · {active} active",
     sessionsSubtitle: "Recent recordings with source context and quick actions.",
     sessionsEmpty: "No sessions captured yet.",
@@ -196,6 +198,8 @@ const EXTENSION_MESSAGES = {
     popupBadgeIdle: "空闲",
     popupStartLite: "开始轻量模式",
     popupStartFull: "开始完整模式",
+    popupFullPageCapture:
+      "商店版完整模式采集页面异常、fetch/XHR 元数据，可选 DOM 截图与录屏，不提供 CDP 诊断。",
     popupFullVisualCaptureTitle: "完整模式画面采集",
     popupFullVisualScreenshots: "截图",
     popupFullVisualRecording: "录屏",
@@ -242,7 +246,7 @@ const EXTENSION_MESSAGES = {
     optionsSnapshotIntervalMs: "DOM 快照间隔（毫秒）",
     optionsScreenshotIdleMs: "空闲截图间隔（毫秒）",
     optionsScreenshotIdleHelp:
-      "轻量模式默认关闭空闲截图。仅在明确允许截图时设置为正数。完整模式会将其用于浏览器侧截图节奏。",
+      "轻量模式默认关闭空闲截图。仅在明确允许截图时设置为正数。完整模式使用此值设置定时截图间隔。",
     optionsBodyCaptureMaxBytes: "网络响应体采集上限（字节）",
     optionsBodyCaptureHelp:
       "轻量模式会关闭页面侧响应体采集。在扩展中，这个参数只影响完整模式使用的浏览器侧限量响应体采集路径。",
@@ -270,10 +274,11 @@ const EXTENSION_MESSAGES = {
     optionsLiteProfileSignals: "点击 / 输入 / 滚动 / 指针采样 / 变更摘要 / 请求状态和耗时",
     optionsLiteProfileHeavyCapture:
       "默认关闭空闲截图，运行时 DOM 快照保持摘要模式，页面侧响应体采集关闭",
-    optionsFullProfileSummary: "浏览器辅助采集，提供 CDP 截图、导航与更丰富的诊断信息。",
-    optionsFullProfileSignals: "CDP 网络 / 导航 / 运行时错误，加上页面侧交互提示",
+    optionsFullProfileSummary: "可选截图与标签页录屏。商店版使用页面诊断，开发版支持 CDP 诊断。",
+    optionsFullProfileSignals:
+      "页面交互、运行时错误和请求元数据。商店版仅记录页面的 fetch 和 XHR 请求。",
     optionsFullProfileHeavyCapture:
-      "截图保留在浏览器侧，页面侧 fetch/xhr hook 保持关闭，响应体采集仍有上限",
+      "商店版通过页面 DOM 截图。开发版支持浏览器截图和有大小限制的响应体采集。",
     sessionsCountSummary: "共 {total} 个 · 进行中 {active} 个",
     sessionsSubtitle: "近期录制结果，附带来源上下文和快捷操作。",
     sessionsEmpty: "还没有采集到会话。",

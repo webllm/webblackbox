@@ -4,6 +4,7 @@ import type { LiteCaptureAgentOptions } from "webblackbox/types";
 
 import { getChromeApi, type PortLike } from "../shared/chrome-api.js";
 import { createExtensionI18n } from "../shared/i18n.js";
+import { usesPageDiagnostics } from "../shared/capture-sources.js";
 import { PORT_NAMES, type ExtensionOutboundMessage } from "../shared/messages.js";
 import { CONTENT_EVENT_FLUSH_CHUNK, resolveContentEventFlushDelay } from "./flush-policy.js";
 
@@ -32,7 +33,7 @@ const INJECTED_CAPTURE_CONFIG_EVENT = "webblackbox:injected-config";
 
 void requestRecordingStatusOnce();
 
-chromeApi?.runtime?.onMessage.addListener((message) => {
+chromeApi?.runtime?.onMessage.addListener((message, _sender, respond) => {
   if (isMarkerCommand(message)) {
     if (recordingActive) {
       void emitKeyboardMarker();
@@ -41,7 +42,15 @@ chromeApi?.runtime?.onMessage.addListener((message) => {
     return false;
   }
 
-  void handleSwMessage(message as ExtensionOutboundMessage);
+  const status = message as ExtensionOutboundMessage;
+  const handling = handleSwMessage(status);
+  if (window.top === window && status?.kind === "sw.recording-status" && status.active) {
+    void handling.then(
+      () => respond({ sid: recordingActive ? status.sid : undefined }),
+      () => respond({})
+    );
+    return true;
+  }
   return false;
 });
 
@@ -455,7 +464,7 @@ function syncInjectedCaptureConfig(
   window.dispatchEvent(
     new CustomEvent(INJECTED_CAPTURE_CONFIG_EVENT, {
       detail: {
-        active: message.active && message.mode === "lite",
+        active: message.active && usesPageDiagnostics(message.mode, message.capturePolicy),
         captureNetwork:
           chromeApi?.runtime?.getManifest?.().permissions?.includes("webRequest") === false,
         bodyCaptureMaxBytes,

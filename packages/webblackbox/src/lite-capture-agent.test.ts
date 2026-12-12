@@ -407,6 +407,35 @@ describe("LiteCaptureAgent", () => {
     agent.dispose();
   });
 
+  it.each([
+    ["off", "allow", true],
+    ["off", "off", false],
+    ["safe-subset", "allow", false],
+    ["safe-subset", "masked", true]
+  ] as const)(
+    "selects a single Full screenshot source for CDP %s and screenshots %s",
+    async (cdp, screenshots, expected) => {
+      const { agent } = createAgent({
+        mode: "full",
+        capturePolicy: {
+          ...SCREENSHOT_TEST_CAPTURE_POLICY,
+          categories: { ...SCREENSHOT_TEST_CAPTURE_POLICY.categories, cdp, screenshots }
+        },
+        sampling: { screenshotIdleMs: 0 }
+      });
+      const capture = vi
+        .spyOn(
+          agent as unknown as { captureScreenshot(reason: string): Promise<void> },
+          "captureScreenshot"
+        )
+        .mockResolvedValue();
+      clickTarget();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(capture.mock.calls).toEqual(expected ? [["action:click"], ["start"]] : []);
+      agent.dispose();
+    }
+  );
+
   it("does not install page performance observers in full mode", () => {
     const observe = vi.fn();
     const requestAnimationFrame = vi.fn(() => 1);
