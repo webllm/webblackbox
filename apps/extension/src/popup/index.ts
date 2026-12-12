@@ -7,6 +7,7 @@ import {
 } from "@webblackbox/protocol";
 
 import { getChromeApi } from "../shared/chrome-api.js";
+import { appendExportVisuals } from "../shared/export-visuals.js";
 import { createExtensionI18n } from "../shared/i18n.js";
 import {
   PORT_NAMES,
@@ -345,15 +346,14 @@ function bindActions(
       return;
     }
 
-    const passphrase = await openPassphraseDialog();
+    const policy = readExportPolicyFromForm(container, exportSession);
+    const options = await openExportDialog(policy);
 
-    if (passphrase === null) {
+    if (!options) {
       return;
     }
 
-    const policy = readExportPolicyFromForm(container, exportSession);
-
-    await exportSessionFromPopup(container, exportSession.sid, passphrase, policy);
+    await exportSessionFromPopup(container, exportSession.sid, options.passphrase, options.policy);
   });
 
   container.querySelector("[data-action='open-sessions']")?.addEventListener("click", () => {
@@ -494,7 +494,9 @@ function openLiteReloadDialog(): Promise<"reload" | "direct" | null> {
   });
 }
 
-function openPassphraseDialog(): Promise<string | null> {
+type PopupExportOptions = { passphrase: string; policy: ExportPolicy };
+
+function openExportDialog(policy: ExportPolicy): Promise<PopupExportOptions | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "wb-confirm-overlay";
@@ -509,7 +511,7 @@ function openPassphraseDialog(): Promise<string | null> {
 
     const body = document.createElement("p");
     body.className = "wb-confirm-body";
-    body.textContent = t("popupExportPassphraseBody");
+    body.textContent = t("exportDialogBody");
 
     const label = document.createElement("label");
     label.className = "wb-field-label";
@@ -538,12 +540,14 @@ function openPassphraseDialog(): Promise<string | null> {
     submitButton.textContent = t("popupExport");
 
     actions.append(cancelButton, submitButton);
-    form.append(title, body, label, input, actions);
+    form.append(title, body, label, input);
+    const readExclusions = appendExportVisuals(form, policy, t);
+    form.append(actions);
     overlay.append(form);
 
     let finished = false;
 
-    const finish = (value: string | null): void => {
+    const finish = (value: PopupExportOptions | null): void => {
       if (finished) {
         return;
       }
@@ -557,7 +561,10 @@ function openPassphraseDialog(): Promise<string | null> {
     const submitPassphrase = (): void => {
       const passphrase = input.value;
 
-      finish(passphrase.trim().length > 0 ? passphrase : "");
+      finish({
+        passphrase: passphrase.trim().length > 0 ? passphrase : "",
+        policy: { ...policy, ...readExclusions() }
+      });
     };
 
     const onKeydown = (event: KeyboardEvent): void => {
@@ -902,7 +909,8 @@ function readExportPolicyFromForm(
 
   const visualCapture = exportSession?.mode === "full" ? state.fullModeVisualCapture : "none";
 
-  return toExportPolicy(state.exportPolicyForm, visualCapture);
+  // The saved radio choice is for the next recording and can belong to another tab.
+  return { ...toExportPolicy(state.exportPolicyForm, visualCapture), ...exportSession?.visuals };
 }
 
 function toPopupExportPolicyForm(policy: ExportPolicy): PopupExportPolicyForm {

@@ -291,8 +291,14 @@ export class FlightRecorderPipeline {
       };
     }
 
-    const prepared = await this.prepareExportChunks(rawChunks, exportPolicy);
-    const blobsByHash = await this.listSessionBlobMap();
+    const { prepared, excludedMedia } = await this.prepareExportChunks(rawChunks, exportPolicy);
+    const blobsByHash = new Map<string, StoredBlob>();
+    for (const hash of new Set(prepared.flatMap((chunk) => chunk.blobHashes))) {
+      // A hash repeated in another payload must not bring excluded media back.
+      if (excludedMedia.has(hash)) continue;
+      const blob = await this.options.storage.getBlob(hash);
+      if (blob) blobsByHash.set(hash, blob);
+    }
     let selected = this.selectChunksBySize(prepared, blobsByHash, exportPolicy.maxArchiveBytes);
     let archive = await this.createArchiveForSelection(
       selected,
@@ -372,41 +378,6 @@ export class FlightRecorderPipeline {
     }
   }
 
-  private async listSessionBlobs(): Promise<StoredBlob[]> {
-    const chunks = await this.options.storage.listChunks(this.options.session.sid);
-    const hashes = new Set<string>();
-    const blobs: StoredBlob[] = [];
-
-    for (const chunk of chunks) {
-      const events = await decodeChunkEvents(chunk.bytes, chunk.meta.codec);
-
-      for (const hash of collectBlobHashesFromEvents(events)) {
-        hashes.add(hash);
-      }
-    }
-
-    for (const hash of [...hashes].sort()) {
-      const blob = await this.options.storage.getBlob(hash);
-
-      if (blob) {
-        blobs.push(blob);
-      }
-    }
-
-    return blobs;
-  }
-
-  private async listSessionBlobMap(): Promise<Map<string, StoredBlob>> {
-    const blobs = await this.listSessionBlobs();
-    const byHash = new Map<string, StoredBlob>();
-
-    for (const blob of blobs) {
-      byHash.set(blob.hash, blob);
-    }
-
-    return byHash;
-  }
-
   private async listReferencedSessionBlobsFromChunks(chunks: StoredChunk[]): Promise<StoredBlob[]> {
     const referencedHashes = new Set<string>();
 
@@ -435,12 +406,35 @@ export class FlightRecorderPipeline {
   private async prepareExportChunks(
     chunks: StoredChunk[],
     exportPolicy: ResolvedExportPolicy
-  ): Promise<PreparedExportChunk[]> {
+  ): Promise<{ prepared: PreparedExportChunk[]; excludedMedia: Set<string> }> {
     const output: PreparedExportChunk[] = [];
+    const excludedMedia = new Set<string>();
+    const starts = new Set<string>();
+    const partial = new Set<string>();
+    const included = new Set<string>();
+    const includedMedia = new Set<string>();
+    const referenced = new Set<string>();
 
     for (const chunk of chunks) {
       const decoded = await decodeChunkEvents(chunk.bytes, chunk.meta.codec);
-      const filtered = decoded.filter((event) => shouldIncludeEvent(event, exportPolicy));
+      const filtered = decoded.filter((event) => {
+        const keep = shouldIncludeEvent(event, exportPolicy);
+        if (!isScreenRecordingEvent(event) || event.type === "screen.recording.error") return keep;
+
+        const data = event.data as { recordingId?: string; chunkId?: string; chunks?: string[] };
+        const id = data?.recordingId ?? "";
+        if (!keep) {
+          partial.add(id);
+          collectBlobHashesFromUnknown(data, excludedMedia);
+        } else if (event.type === "screen.recording.start") {
+          if (id) starts.add(id);
+        } else {
+          included.add(id);
+          if (data?.chunkId) includedMedia.add(data.chunkId);
+          for (const hash of data?.chunks ?? []) referenced.add(hash);
+        }
+        return keep;
+      });
 
       if (filtered.length === 0) {
         continue;
@@ -458,7 +452,19 @@ export class FlightRecorderPipeline {
       output.push(await this.reencodeChunk(chunk, filtered));
     }
 
-    return output;
+    // MediaRecorder emits a single WebM stream. The end event names every
+    // slice, and a slice on its own need not contain a header or keyframe.
+    if (
+      exportPolicy.recentWindowMs !== null &&
+      ([...included].some((id) => !starts.has(id) || partial.has(id)) ||
+        [...referenced].some((hash) => !includedMedia.has(hash)))
+    ) {
+      throw new Error(
+        "The time window cuts through a screen recording. Exclude the recording or increase the time window and retry."
+      );
+    }
+    for (const hash of includedMedia) excludedMedia.delete(hash);
+    return { prepared: output, excludedMedia };
   }
 
   private async reencodeChunk(

@@ -56,8 +56,8 @@ const EXTENSION_MESSAGES = {
     popupOptions: "Options",
     popupMarkerHint: "Marker: Ctrl/Cmd + Shift + M",
     popupExportPassphraseTitle: "Export Passphrase",
-    popupExportPassphraseBody:
-      "Add an AES-GCM passphrase to encrypt this export. Leave blank to export without encryption.",
+    exportDialogBody:
+      "Enter a passphrase for AES-GCM encryption or leave blank for a plaintext archive. After download, the local session and any excluded content are deleted unless the size limit trimmed the export.",
     popupPassphraseLabel: "Passphrase",
     popupPassphraseRequired: "Enter a passphrase to encrypt this export.",
     popupCancel: "Cancel",
@@ -152,8 +152,8 @@ const EXTENSION_MESSAGES = {
     sessionsFallbackTab: "Tab {tabId}",
     sessionsDeletePrompt: "Delete session {sid}? This removes local archive data.",
     sessionsExportDialogTitle: "Export Session",
-    sessionsExportDialogBody:
-      "Add an AES-GCM passphrase to encrypt this export. Leave blank to export without encryption.",
+    exportIncludeScreenshots: "Include screenshots if available",
+    sessionsIncludeRecording: "Include screen recording if available",
     sessionsConfirmDeleteTitle: "Confirm Delete",
     sessionsTitle: "Sessions"
   },
@@ -206,7 +206,8 @@ const EXTENSION_MESSAGES = {
     popupOptions: "设置",
     popupMarkerHint: "标记快捷键：Ctrl/Cmd + Shift + M",
     popupExportPassphraseTitle: "导出口令",
-    popupExportPassphraseBody: "填写 AES-GCM 口令可加密导出；留空则不加密导出。",
+    exportDialogBody:
+      "填写口令可使用 AES-GCM 加密，留空则导出明文。下载成功后会删除本地会话，包括未选中的内容。因体积上限被裁剪时会保留原会话。",
     popupPassphraseLabel: "口令",
     popupPassphraseRequired: "填写口令将加密导出。",
     popupCancel: "取消",
@@ -296,7 +297,8 @@ const EXTENSION_MESSAGES = {
     sessionsFallbackTab: "标签页 {tabId}",
     sessionsDeletePrompt: "删除会话 {sid}？这会移除本地归档数据。",
     sessionsExportDialogTitle: "导出会话",
-    sessionsExportDialogBody: "填写 AES-GCM 口令可加密导出；留空则不加密导出。",
+    exportIncludeScreenshots: "包含已采集的截图",
+    sessionsIncludeRecording: "包含已采集的录屏",
     sessionsConfirmDeleteTitle: "确认删除",
     sessionsTitle: "会话"
   }

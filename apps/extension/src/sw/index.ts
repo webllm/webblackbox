@@ -736,12 +736,7 @@ async function handleInboundMessage(
   }
 
   if (message.kind === "ui.export") {
-    return exportSession(
-      message.sid,
-      message.passphrase,
-      message.saveAs,
-      resolveExportPolicy(message.policy)
-    );
+    return exportSession(message.sid, message.passphrase, message.saveAs, message.policy);
   }
 
   if (message.kind === "ui.delete") {
@@ -1163,7 +1158,7 @@ async function exportSession(
   sid: string,
   passphrase: string | undefined,
   saveAs = true,
-  policy: ExportPolicy = DEFAULT_EXPORT_POLICY
+  policy?: Partial<ExportPolicy>
 ): Promise<
   | {
       ok: true;
@@ -1281,21 +1276,28 @@ async function exportSession(
   }
 }
 
-function resolveSessionExportPolicy(runtime: SessionRuntime, policy: ExportPolicy): ExportPolicy {
-  if (runtime.mode !== "full") {
-    return policy;
-  }
-
+function getSessionVisuals(runtime: SessionRuntime): SessionListItem["visuals"] {
   const categories = runtime.config.capturePolicy?.categories;
+  if (runtime.mode !== "full" || !categories) return undefined;
+  return {
+    includeScreenshots: categories.screenshots !== "off",
+    includeScreenRecordings: categories.screenRecordings === "allow"
+  };
+}
 
-  if (!categories) {
-    return policy;
-  }
+function resolveSessionExportPolicy(
+  runtime: SessionRuntime,
+  requested?: Partial<ExportPolicy>
+): ExportPolicy {
+  const policy = resolveExportPolicy(requested);
+  const visuals = getSessionVisuals(runtime);
+  if (!visuals) return policy;
 
   return {
     ...policy,
-    includeScreenshots: categories.screenshots !== "off",
-    includeScreenRecordings: categories.screenRecordings === "allow"
+    includeScreenshots: requested?.includeScreenshots !== false && visuals.includeScreenshots,
+    includeScreenRecordings:
+      requested?.includeScreenRecordings !== false && visuals.includeScreenRecordings
   };
 }
 
@@ -4475,6 +4477,7 @@ function toSessionListItem(runtime: SessionRuntime): SessionListItem {
     mode: runtime.mode,
     startedAt: runtime.startedAt,
     active,
+    visuals: getSessionVisuals(runtime),
     stoppedAt: runtime.stoppedAt,
     url: sanitizeUrlForPrivacy(runtime.url),
     title: runtime.title,

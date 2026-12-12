@@ -209,6 +209,27 @@ describe("sessions page rendering", () => {
     expect(alert).toHaveBeenCalledWith(expect.stringContaining("session was kept"));
   });
 
+  it("can explicitly exclude video while keeping a custom time range", async () => {
+    const port = new FakePort();
+    installChromeStub(port);
+    await importSessionsModule();
+    port.emit({
+      kind: "sw.session-list",
+      sessions: [{ sid: "video", tabId: 1, startedAt: Date.now(), mode: "full", active: false }]
+    });
+    document.querySelector<HTMLButtonElement>("button[data-export]")!.click();
+    document.querySelector<HTMLInputElement>("#wb-export-minutes")!.value = "1";
+    document.querySelector<HTMLInputElement>("#wb-export-recording")!.click();
+    document.querySelector<HTMLButtonElement>("[data-passphrase-submit]")!.click();
+    await flushSessions();
+    expect(port.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sid: "video",
+        policy: { recentWindowMs: 60_000, includeScreenRecordings: false }
+      })
+    );
+  });
+
   it("alerts when an exported session has privacy findings", async () => {
     const port = new FakePort();
     const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => undefined);

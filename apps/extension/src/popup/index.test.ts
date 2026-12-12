@@ -415,6 +415,48 @@ describe("popup export policy form", () => {
     });
   });
 
+  it.each([true, false])(
+    "offers the target session's recording even when another tab last selected screenshots (include=%s)",
+    async (includeRecording) => {
+      const port = new FakePort();
+      installChromeStub(port);
+      await importPopupModule();
+      port.emit({
+        kind: "sw.session-list",
+        sessions: [
+          {
+            sid: "video",
+            tabId: 17,
+            mode: "full",
+            startedAt: Date.now(),
+            active: false,
+            visuals: { includeScreenshots: false, includeScreenRecordings: true }
+          }
+        ]
+      });
+      await flushPopup();
+      expect(getFullVisualCaptureRadio("screenshots").checked).toBe(true);
+      getExportButton().click();
+      await flushPopup();
+      const recording = document.querySelector<HTMLInputElement>("#wb-export-recording");
+      expect(recording?.checked).toBe(true);
+      expect(document.querySelector("#wb-export-screenshots")).toBeNull();
+      if (!includeRecording) recording!.click();
+      getPassphraseSubmitButton().click();
+      await flushPopup();
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "ui.export",
+          sid: "video",
+          policy: expect.objectContaining({
+            includeScreenshots: false,
+            includeScreenRecordings: includeRecording
+          })
+        })
+      );
+    }
+  );
+
   it("shows export progress and uses runtime acknowledgement when available", async () => {
     const port = new FakePort();
     let resolveExport: (value: unknown) => void = () => undefined;

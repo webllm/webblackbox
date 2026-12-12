@@ -1088,6 +1088,62 @@ describe("pipeline", () => {
     expect(zip.file(`blobs/sha256-${chunkHash}.webm`)).toBeTruthy();
   });
 
+  it("keeps recordings whole across time boundaries and never reimports excluded media through another event", async () => {
+    const storage = new MemoryPipelineStorage();
+    const endedAt = Date.now();
+    const session = { ...SESSION, startedAt: endedAt - 70_000, endedAt };
+    const pipeline = new FlightRecorderPipeline({ session, storage, maxChunkBytes: 1 });
+    await pipeline.start();
+    const first = await pipeline.putBlob("video/webm", Uint8Array.of(1));
+    const second = await pipeline.putBlob("video/webm", Uint8Array.of(2));
+    const recordingId = "video";
+    await pipeline.ingestBatch([
+      createEvent("start", "screen.recording.start", session.startedAt, { recordingId }),
+      createEvent("early", "screen.recording.chunk", endedAt - 65_000, {
+        recordingId,
+        index: 0,
+        chunkId: first
+      }),
+      createEvent("late", "screen.recording.chunk", endedAt - 1_000, {
+        recordingId,
+        index: 1,
+        chunkId: second
+      }),
+      createEvent("end", "screen.recording.end", endedAt, { recordingId, chunks: [first, second] }),
+      createEvent("other", "user.marker", endedAt, { message: first })
+    ]);
+    const options = { includeScreenRecordings: true, recentWindowMs: 60_000 };
+    await expect(pipeline.exportBundle(options)).rejects.toThrow(/exclude the recording/i);
+    const without = await pipeline.exportBundle({ ...options, includeScreenRecordings: false });
+    const filtered = await readWebBlackboxArchive(without.bytes);
+    expect(filtered.events.map(({ id }) => id)).toEqual(["other"]);
+    expect(filtered.manifest.stats.blobCount).toBe(0);
+    expect(Object.keys(filtered.integrity!.files).some((path) => path.includes(first))).toBe(false);
+    const withVideo = await pipeline.exportBundle({ ...options, recentWindowMs: 70_000 });
+    expect((await readWebBlackboxArchive(withVideo.bytes)).manifest.stats).toMatchObject({
+      eventCount: 5,
+      blobCount: 2
+    });
+  });
+
+  it("does not allow an orphan recording end to import unknown slices", async () => {
+    const pipeline = new FlightRecorderPipeline({
+      session: SESSION,
+      storage: new MemoryPipelineStorage()
+    });
+    await pipeline.start();
+    const hash = await pipeline.putBlob("video/webm", Uint8Array.of(1));
+    await pipeline.ingest(
+      createEvent("end", "screen.recording.end", Date.now(), {
+        recordingId: "orphan",
+        chunks: [hash]
+      })
+    );
+    await expect(pipeline.exportBundle({ includeScreenRecordings: true })).rejects.toThrow(
+      /exclude the recording/i
+    );
+  });
+
   it("anchors recent-window exports to the latest session activity", async () => {
     const storage = new MemoryPipelineStorage();
     const sessionEnd = Date.now() - 2 * 60 * 60 * 1000;

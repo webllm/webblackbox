@@ -19,6 +19,7 @@ export const PORT_NAMES = {
 } as const;
 
 export type FullModeVisualCapture = "screenshots" | "recording" | "both" | "none";
+export type ExportVisuals = Pick<ExportPolicy, "includeScreenshots" | "includeScreenRecordings">;
 
 export type UiStartSessionMessage = {
   kind: "ui.start";
@@ -123,6 +124,7 @@ export type SessionListItem = {
   mode: CaptureMode;
   startedAt: number;
   active: boolean;
+  visuals?: ExportVisuals;
   stoppedAt?: number;
   url?: string;
   title?: string;

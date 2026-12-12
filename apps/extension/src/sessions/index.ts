@@ -5,6 +5,7 @@ import {
 } from "@webblackbox/protocol";
 
 import { getChromeApi } from "../shared/chrome-api.js";
+import { appendExportVisuals } from "../shared/export-visuals.js";
 import { createExtensionI18n } from "../shared/i18n.js";
 import {
   PORT_NAMES,
@@ -443,7 +444,7 @@ function openExportDialog(sid: string): Promise<SessionExportOptions | null> {
 
     const body = document.createElement("p");
     body.className = "wb-confirm-body";
-    body.textContent = t("sessionsExportDialogBody");
+    body.textContent = t("exportDialogBody");
 
     const label = document.createElement("label");
     label.className = "wb-field-label";
@@ -469,6 +470,15 @@ function openExportDialog(sid: string): Promise<SessionExportOptions | null> {
     size.className = "wb-input wb-prompt-field";
     sizeLabel.htmlFor = size.id;
 
+    const minutesLabel = document.createElement("label");
+    minutesLabel.className = "wb-field-label";
+    minutesLabel.textContent = t("popupRecentWindowMinutes");
+    const minutes = size.cloneNode() as HTMLInputElement;
+    minutes.id = "wb-export-minutes";
+    minutes.max = "43200";
+    minutes.value = String(DEFAULT_EXPORT_POLICY.recentWindowMs / 60_000);
+    minutesLabel.htmlFor = minutes.id;
+
     const actions = document.createElement("div");
     actions.className = "wb-confirm-actions";
 
@@ -485,7 +495,17 @@ function openExportDialog(sid: string): Promise<SessionExportOptions | null> {
     submitButton.textContent = t("sessionsActionExport");
 
     actions.append(cancelButton, submitButton);
-    form.append(title, sidText, body, label, input, sizeLabel, size, actions);
+    form.append(title, sidText, body, label, input, sizeLabel, size, minutesLabel, minutes);
+    const session = sessions.find((row) => row.sid === sid);
+    const readExclusions = appendExportVisuals(
+      form,
+      session?.visuals ?? {
+        includeScreenshots: false,
+        includeScreenRecordings: session?.mode === "full"
+      },
+      t
+    );
+    form.append(actions);
     overlay.append(form);
 
     let finished = false;
@@ -506,8 +526,13 @@ function openExportDialog(sid: string): Promise<SessionExportOptions | null> {
       const maxArchiveBytes = size.valueAsNumber * 1024 ** 2;
       const options: SessionExportOptions = {};
       if (input.value.trim()) options.passphrase = input.value;
+      const recentWindowMs = minutes.valueAsNumber * 60_000;
+      const policy: Partial<ExportPolicy> = readExclusions();
       if (maxArchiveBytes !== DEFAULT_EXPORT_POLICY.maxArchiveBytes)
-        options.policy = { maxArchiveBytes };
+        policy.maxArchiveBytes = maxArchiveBytes;
+      if (recentWindowMs !== DEFAULT_EXPORT_POLICY.recentWindowMs)
+        policy.recentWindowMs = recentWindowMs;
+      if (Object.keys(policy).length > 0) options.policy = policy;
       finish(options);
     };
 
