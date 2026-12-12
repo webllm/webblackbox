@@ -610,7 +610,10 @@ describe("WebBlackboxLiteSdk", () => {
     const parsed = await readWebBlackboxArchive(exported.bytes);
 
     expect(exported.bytes.byteLength).toBeLessThanOrEqual(64 * 1024);
+    expect(parsed.events.length).toBeGreaterThan(0);
     expect(parsed.events.length).toBeLessThan(50);
+    expect(exported.sizeTrimmed?.eventCount).toBe(parsed.events.length);
+    expect(parsed.events.at(-1)?.t).toBe(now + 49);
 
     await sdk.dispose();
   });

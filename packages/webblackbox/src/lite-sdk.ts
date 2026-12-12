@@ -299,7 +299,8 @@ export class WebBlackboxLiteSdk {
     return {
       fileName: exported.fileName,
       bytes: exported.bytes,
-      integrity: exported.integrity
+      integrity: exported.integrity,
+      sizeTrimmed: exported.sizeTrimmed
     };
   }
 

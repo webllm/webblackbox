@@ -169,6 +169,46 @@ describe("sessions page rendering", () => {
     });
   });
 
+  it("shows failed or trimmed exports and allows retrying with a larger limit", async () => {
+    const port = new FakePort();
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    installChromeStub(port);
+    await importSessionsModule();
+    port.emit({
+      kind: "sw.session-list",
+      sessions: [{ sid: "retry", tabId: 1, startedAt: Date.now(), mode: "lite", active: false }]
+    });
+    const request = async (mb: number) => {
+      document.querySelector<HTMLButtonElement>("button[data-export]")!.click();
+      document.querySelector<HTMLInputElement>("#wb-export-size")!.value = String(mb);
+      document.querySelector<HTMLButtonElement>("[data-passphrase-submit]")!.click();
+      await flushSessions();
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sid: "retry",
+          policy: { maxArchiveBytes: mb * 1024 ** 2 }
+        })
+      );
+    };
+    await request(1);
+    port.emit({
+      kind: "sw.export-status",
+      sid: "retry",
+      ok: false,
+      error: "Increase the archive size limit."
+    });
+    expect(alert).toHaveBeenCalledWith(expect.stringContaining("Increase the archive size limit"));
+    await request(40);
+    port.emit({
+      kind: "sw.export-status",
+      sid: "retry",
+      ok: true,
+      sizeTrimmed: { eventCount: 5, tStart: 1000, tEnd: 5000 }
+    });
+    expect(alert).toHaveBeenCalledWith(expect.stringContaining("Saved 5 events"));
+    expect(alert).toHaveBeenCalledWith(expect.stringContaining("session was kept"));
+  });
+
   it("alerts when an exported session has privacy findings", async () => {
     const port = new FakePort();
     const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => undefined);

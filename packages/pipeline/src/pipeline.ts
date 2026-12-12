@@ -41,6 +41,8 @@ export type ExportResult = {
   bytes: Uint8Array;
   integrity: HashesManifest;
   privacyManifest: PrivacyManifest;
+  /** Actual range retained when the byte limit removed events from the requested selection. */
+  sizeTrimmed?: { eventCount: number; tStart: number; tEnd: number };
 };
 
 export type ExportBundleOptions = {
@@ -301,8 +303,7 @@ export class FlightRecorderPipeline {
 
     if (
       exportPolicy.maxArchiveBytes !== null &&
-      archive.bytes.byteLength > exportPolicy.maxArchiveBytes &&
-      selected.length > 0
+      archive.bytes.byteLength > exportPolicy.maxArchiveBytes
     ) {
       const fitted = await this.fitSelectionToArchiveLimit(
         selected,
@@ -317,6 +318,11 @@ export class FlightRecorderPipeline {
     }
 
     const { bytes, integrity, privacyManifest } = archive;
+    let sizeTrimmed: ExportResult["sizeTrimmed"];
+    if (selected.length < prepared.length || selected[0] !== prepared[0]) {
+      const { tStart, tEnd } = eventTimeBounds(selected.flatMap(({ events }) => events));
+      sizeTrimmed = { eventCount: privacyManifest.totals.events, tStart, tEnd };
+    }
 
     await this.options.storage.putIntegrity(this.options.session.sid, integrity);
 
@@ -324,7 +330,8 @@ export class FlightRecorderPipeline {
       fileName: `${this.options.session.sid}.webblackbox`,
       bytes,
       integrity,
-      privacyManifest
+      privacyManifest,
+      sizeTrimmed
     };
   }
 
@@ -439,40 +446,43 @@ export class FlightRecorderPipeline {
         continue;
       }
 
-      const blobHashes = collectBlobHashesFromEvents(filtered);
-
       if (filtered.length === decoded.length) {
         output.push({
           chunk,
           events: filtered,
-          blobHashes
+          blobHashes: collectBlobHashesFromEvents(filtered)
         });
         continue;
       }
 
-      const encoded = await encodeChunkEvents(filtered, chunk.meta.codec);
-      const bytes = encoded.bytes;
-
-      output.push({
-        chunk: {
-          sid: chunk.sid,
-          meta: {
-            ...chunk.meta,
-            ...eventTimeBounds(filtered),
-            lastEventId: filtered.at(-1)?.id,
-            eventCount: filtered.length,
-            byteLength: bytes.byteLength,
-            codec: encoded.codec,
-            sha256: await sha256Hex(bytes)
-          },
-          bytes
-        },
-        events: filtered,
-        blobHashes
-      });
+      output.push(await this.reencodeChunk(chunk, filtered));
     }
 
     return output;
+  }
+
+  private async reencodeChunk(
+    chunk: StoredChunk,
+    events: WebBlackboxEvent[]
+  ): Promise<PreparedExportChunk> {
+    const { bytes, codec } = await encodeChunkEvents(events, chunk.meta.codec);
+    return {
+      chunk: {
+        sid: chunk.sid,
+        meta: {
+          ...chunk.meta,
+          ...eventTimeBounds(events),
+          lastEventId: events.at(-1)?.id,
+          eventCount: events.length,
+          byteLength: bytes.byteLength,
+          codec,
+          sha256: await sha256Hex(bytes)
+        },
+        bytes
+      },
+      events,
+      blobHashes: collectBlobHashesFromEvents(events)
+    };
   }
 
   private selectChunksBySize(
@@ -625,49 +635,39 @@ export class FlightRecorderPipeline {
     selected: PreparedExportChunk[];
     archive: PreparedArchive;
   }> {
-    let left = 1;
-    let right = selected.length;
-    let bestSelection: PreparedExportChunk[] | null = null;
-    let bestArchive: PreparedArchive | null = null;
+    // Prefer whole chunks. If even the newest chunk is too large, a smaller
+    // suffix of its events can still fit (notably with the SDK's 512 KiB chunks).
+    const last = selected.at(-1);
+    if (last) {
+      for (const byEvent of [false, true]) {
+        let left = 1;
+        let right = (byEvent ? last.events.length : selected.length) - 1;
+        let best: { selected: PreparedExportChunk[]; archive: PreparedArchive } | undefined;
 
-    while (left <= right) {
-      const dropCount = Math.floor((left + right) / 2);
-      const candidateSelection = selected.slice(dropCount);
-      const candidateArchive = await this.createArchiveForSelection(
-        candidateSelection,
-        blobsByHash,
-        exportPolicy,
-        passphrase
-      );
-
-      if (candidateArchive.bytes.byteLength <= maxArchiveBytes) {
-        bestSelection = candidateSelection;
-        bestArchive = candidateArchive;
-        right = dropCount - 1;
-      } else {
-        left = dropCount + 1;
+        while (left <= right) {
+          const dropCount = Math.floor((left + right) / 2);
+          const candidate = byEvent
+            ? [await this.reencodeChunk(last.chunk, last.events.slice(dropCount))]
+            : selected.slice(dropCount);
+          const archive = await this.createArchiveForSelection(
+            candidate,
+            blobsByHash,
+            exportPolicy,
+            passphrase
+          );
+          if (archive.bytes.byteLength <= maxArchiveBytes) {
+            best = { selected: candidate, archive };
+            right = dropCount - 1;
+          } else {
+            left = dropCount + 1;
+          }
+        }
+        if (best) return best;
       }
     }
-
-    if (bestSelection && bestArchive) {
-      return {
-        selected: bestSelection,
-        archive: bestArchive
-      };
-    }
-
-    const emptySelection = selected.slice(selected.length);
-    const emptyArchive = await this.createArchiveForSelection(
-      emptySelection,
-      blobsByHash,
-      exportPolicy,
-      passphrase
+    throw new Error(
+      "The archive cannot fit. Increase the archive size limit or exclude media and retry."
     );
-
-    return {
-      selected: emptySelection,
-      archive: emptyArchive
-    };
   }
 
   private async buildIndexesFromChunks(chunks: StoredChunk[]): Promise<ExportIndexes> {

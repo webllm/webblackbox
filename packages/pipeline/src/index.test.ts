@@ -1167,6 +1167,53 @@ describe("pipeline", () => {
     expect(parsed.events).toEqual([]);
   });
 
+  it("rejects an oversized last event and leaves its media available for a retry", async () => {
+    const storage = new MemoryPipelineStorage();
+    const pipeline = new FlightRecorderPipeline({ session: SESSION, storage, maxChunkBytes: 1 });
+    await pipeline.start();
+    const hash = await pipeline.putBlob(
+      "video/webm",
+      new TextEncoder().encode(createNoisyPayload(180_000, 2))
+    );
+    const now = Date.now();
+    await pipeline.ingest(
+      createEvent("start", "screen.recording.start", now, { recordingId: "v" })
+    );
+    await pipeline.ingest(
+      createEvent("chunk", "screen.recording.chunk", now + 1, {
+        recordingId: "v",
+        index: 0,
+        chunkId: hash
+      })
+    );
+    await pipeline.ingest(
+      createEvent("end", "screen.recording.end", now + 2, {
+        recordingId: "v",
+        chunks: [hash],
+        chunkCount: 1
+      })
+    );
+    const options = { ...FULL_EXPORT_OPTIONS, passphrase: "test", maxArchiveBytes: 64 * 1024 };
+    await expect(pipeline.exportBundle(options)).rejects.toThrow(/increase the archive size/i);
+    expect(await readStoredEventIds(storage, SESSION.sid)).toEqual(["start", "chunk", "end"]);
+    expect(await storage.getBlob(hash)).toBeDefined();
+    const retry = await pipeline.exportBundle({ ...options, maxArchiveBytes: 256 * 1024 });
+    const parsed = await readWebBlackboxArchive(retry.bytes, { passphrase: "test" });
+    expect(parsed.manifest.stats).toMatchObject({ eventCount: 3, blobCount: 1 });
+    expect(retry.sizeTrimmed).toBeUndefined();
+  });
+
+  it("never exceeds the byte limit even for an empty session", async () => {
+    const pipeline = new FlightRecorderPipeline({
+      session: SESSION,
+      storage: new MemoryPipelineStorage()
+    });
+    await pipeline.start();
+    await expect(pipeline.exportBundle({ maxArchiveBytes: 1 })).rejects.toThrow(
+      /increase the archive size/i
+    );
+  });
+
   it("limits exported archive size to recent suffix of chunks", async () => {
     const storage = new MemoryPipelineStorage();
     const pipeline = new FlightRecorderPipeline({
@@ -1197,6 +1244,11 @@ describe("pipeline", () => {
     expect(exported.bytes.byteLength).toBeLessThanOrEqual(150 * 1024);
     expect(parsed.events.length).toBeGreaterThan(0);
     expect(parsed.events.length).toBeLessThan(60);
+    expect(exported.sizeTrimmed).toEqual({
+      eventCount: parsed.events.length,
+      tStart: parsed.events[0]?.t,
+      tEnd: parsed.events.at(-1)?.t
+    });
   });
 
   it("purges session-scoped chunks/indexes/integrity and blob refs on close", async () => {

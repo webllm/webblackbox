@@ -7,6 +7,7 @@ import type {
   SamplingProfile
 } from "@webblackbox/protocol";
 
+import type { ExportResult } from "@webblackbox/pipeline";
 import type { RawRecorderEvent } from "@webblackbox/recorder";
 
 export const PORT_NAMES = {
@@ -146,6 +147,7 @@ export type ExportStatusMessage = {
   fileName?: string;
   error?: string;
   privacyWarning?: ExportPrivacyWarning;
+  sizeTrimmed?: ExportResult["sizeTrimmed"];
 };
 
 export type ExportPrivacyWarning = {

@@ -11,6 +11,7 @@ import { createExtensionI18n } from "../shared/i18n.js";
 import {
   PORT_NAMES,
   type ExportPrivacyWarning,
+  type ExportStatusMessage,
   type ExtensionInboundMessage,
   type ExtensionOutboundMessage,
   type FullModeVisualCapture,
@@ -712,9 +713,9 @@ async function exportSessionFromPopup(
 
     if (isSuccessfulExportResponse(response)) {
       state.exportStatusIsError = false;
-      state.exportStatus = t("popupExported", {
-        name: response.fileName ?? sid
-      });
+      state.exportStatus = response.sizeTrimmed
+        ? i18n.formatSizeTrimmed(response.sizeTrimmed)
+        : t("popupExported", { name: response.fileName ?? sid });
       applyExportPrivacyWarning(response.privacyWarning);
       render(container);
       return;
@@ -739,6 +740,7 @@ function isSuccessfulExportResponse(value: unknown): value is {
   ok: true;
   fileName?: string;
   privacyWarning?: ExportPrivacyWarning;
+  sizeTrimmed?: ExportStatusMessage["sizeTrimmed"];
 } {
   return value !== null && typeof value === "object" && (value as { ok?: unknown }).ok === true;
 }
@@ -796,9 +798,9 @@ function applyMessage(message: ExtensionOutboundMessage): void {
     state.exportStatusIsError = !message.ok;
     state.exportPrivacyWarning = undefined;
     state.exportStatus = message.ok
-      ? t("popupExported", {
-          name: message.fileName ?? message.sid
-        })
+      ? message.sizeTrimmed
+        ? i18n.formatSizeTrimmed(message.sizeTrimmed)
+        : t("popupExported", { name: message.fileName ?? message.sid })
       : t("popupExportFailed", {
           error: message.error ?? t("unknownError")
         });

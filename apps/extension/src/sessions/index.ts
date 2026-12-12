@@ -1,3 +1,9 @@
+import {
+  DEFAULT_ARCHIVE_DECOMPRESSION_LIMITS,
+  DEFAULT_EXPORT_POLICY,
+  type ExportPolicy
+} from "@webblackbox/protocol";
+
 import { getChromeApi } from "../shared/chrome-api.js";
 import { createExtensionI18n } from "../shared/i18n.js";
 import {
@@ -17,6 +23,7 @@ const { locale, t, formatMode, formatRelativeTime, formatDuration, formatByteSiz
 const root = document.getElementById("sessions-root");
 
 let sessions: SessionListItem[] = [];
+const pendingExports = new Set<string>();
 
 if (root) {
   render(root);
@@ -30,8 +37,15 @@ if (root) {
       return;
     }
 
-    if (typed.kind === "sw.export-status" && typed.ok && typed.privacyWarning) {
-      window.alert(formatExportPrivacyWarning(typed.privacyWarning));
+    if (typed.kind === "sw.export-status") {
+      const requested = pendingExports.delete(typed.sid);
+      if (!typed.ok) {
+        if (requested)
+          window.alert(t("popupExportFailed", { error: typed.error ?? t("unknownError") }));
+        return;
+      }
+      if (requested && typed.sizeTrimmed) window.alert(i18n.formatSizeTrimmed(typed.sizeTrimmed));
+      if (typed.privacyWarning) window.alert(formatExportPrivacyWarning(typed.privacyWarning));
     }
   });
 }
@@ -329,16 +343,17 @@ function bindActions(container: HTMLElement): void {
         return;
       }
 
-      const passphrase = await openPassphraseDialog(sid);
+      const options = await openExportDialog(sid);
 
-      if (passphrase === null) {
+      if (!options) {
         return;
       }
 
+      pendingExports.add(sid);
       postUiMessage({
         kind: "ui.export",
         sid,
-        ...(hasDialogPassphrase(passphrase) ? { passphrase } : {}),
+        ...options,
         saveAs: false
       });
     });
@@ -406,7 +421,9 @@ function bindActions(container: HTMLElement): void {
   });
 }
 
-function openPassphraseDialog(sid: string): Promise<string | null> {
+type SessionExportOptions = { passphrase?: string; policy?: Partial<ExportPolicy> };
+
+function openExportDialog(sid: string): Promise<SessionExportOptions | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.className = "wb-confirm-overlay";
@@ -439,6 +456,19 @@ function openPassphraseDialog(sid: string): Promise<string | null> {
     input.className = "wb-input wb-prompt-field";
     input.autocomplete = "off";
 
+    const sizeLabel = document.createElement("label");
+    sizeLabel.className = "wb-field-label";
+    sizeLabel.textContent = t("popupMaxArchiveSizeMb");
+    const size = document.createElement("input");
+    size.type = "number";
+    size.id = "wb-export-size";
+    size.min = "1";
+    size.max = String(DEFAULT_ARCHIVE_DECOMPRESSION_LIMITS.maxTotalBytes / 1024 ** 2);
+    size.value = String(DEFAULT_EXPORT_POLICY.maxArchiveBytes / 1024 ** 2);
+    size.required = true;
+    size.className = "wb-input wb-prompt-field";
+    sizeLabel.htmlFor = size.id;
+
     const actions = document.createElement("div");
     actions.className = "wb-confirm-actions";
 
@@ -455,12 +485,12 @@ function openPassphraseDialog(sid: string): Promise<string | null> {
     submitButton.textContent = t("sessionsActionExport");
 
     actions.append(cancelButton, submitButton);
-    form.append(title, sidText, body, label, input, actions);
+    form.append(title, sidText, body, label, input, sizeLabel, size, actions);
     overlay.append(form);
 
     let finished = false;
 
-    const finish = (value: string | null): void => {
+    const finish = (value: SessionExportOptions | null): void => {
       if (finished) {
         return;
       }
@@ -472,9 +502,13 @@ function openPassphraseDialog(sid: string): Promise<string | null> {
     };
 
     const submitPassphrase = (): void => {
-      const passphrase = input.value;
-
-      finish(passphrase.trim().length > 0 ? passphrase : "");
+      if (!form.reportValidity()) return;
+      const maxArchiveBytes = size.valueAsNumber * 1024 ** 2;
+      const options: SessionExportOptions = {};
+      if (input.value.trim()) options.passphrase = input.value;
+      if (maxArchiveBytes !== DEFAULT_EXPORT_POLICY.maxArchiveBytes)
+        options.policy = { maxArchiveBytes };
+      finish(options);
     };
 
     const onKeydown = (event: KeyboardEvent): void => {
@@ -509,10 +543,6 @@ function openPassphraseDialog(sid: string): Promise<string | null> {
     document.body.append(overlay);
     input.focus();
   });
-}
-
-function hasDialogPassphrase(passphrase: string): boolean {
-  return passphrase.length > 0;
 }
 
 function openConfirmDialog(message: string): Promise<boolean> {

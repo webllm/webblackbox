@@ -33,6 +33,7 @@ import { getChromeApi, type PortLike } from "../shared/chrome-api.js";
 import {
   PORT_NAMES,
   type ExportPrivacyWarning,
+  type ExportStatusMessage,
   type ExtensionInboundMessage,
   type ExtensionOutboundMessage,
   type FullModeVisualCapture,
@@ -186,6 +187,7 @@ type HeapSnapshotCaptureState = {
 };
 
 type PipelineExportDownloadResult = {
+  sizeTrimmed?: ExportStatusMessage["sizeTrimmed"];
   fileName: string;
   sizeBytes: number;
   downloadUrl: string;
@@ -1163,7 +1165,12 @@ async function exportSession(
   saveAs = true,
   policy: ExportPolicy = DEFAULT_EXPORT_POLICY
 ): Promise<
-  | { ok: true; fileName: string; privacyWarning?: ExportPrivacyWarning }
+  | {
+      ok: true;
+      fileName: string;
+      privacyWarning?: ExportPrivacyWarning;
+      sizeTrimmed?: ExportStatusMessage["sizeTrimmed"];
+    }
   | { ok: false; error: string }
 > {
   const runtime = sessionsBySid.get(sid);
@@ -1228,16 +1235,18 @@ async function exportSession(
       sid,
       ok: true,
       fileName: exported.fileName,
+      sizeTrimmed: exported.sizeTrimmed,
       privacyWarning
     });
 
-    if (runtime.stoppedAt) {
+    if (runtime.stoppedAt && !exported.sizeTrimmed) {
       await disposeStoppedSession(runtime);
     }
 
     return {
       ok: true,
       fileName: exported.fileName,
+      sizeTrimmed: exported.sizeTrimmed,
       privacyWarning
     };
   } catch (error) {
@@ -3879,6 +3888,21 @@ function normalizePipelineExportDownloadResult(raw: unknown): PipelineExportDown
       ? row.fileName
       : "session.webblackbox";
 
+  const eventCount = asFiniteNumber(row.eventCount);
+  if (!eventCount || !Number.isSafeInteger(eventCount) || eventCount < 1) {
+    throw new Error("The exported archive has no verified events. The session was kept.");
+  }
+  let sizeTrimmed: PipelineExportDownloadResult["sizeTrimmed"];
+  if (row.sizeTrimmed !== undefined) {
+    const range = asRecord(row.sizeTrimmed);
+    const tStart = asFiniteNumber(range?.tStart);
+    const tEnd = asFiniteNumber(range?.tEnd);
+    if (tStart === null || tEnd === null || tStart > tEnd || range?.eventCount !== eventCount) {
+      throw new Error("Invalid archive time range.");
+    }
+    sizeTrimmed = { eventCount, tStart, tEnd };
+  }
+
   const sizeBytes = asFiniteNumber(row.sizeBytes);
   const downloadUrl =
     typeof row.downloadUrl === "string" && row.downloadUrl.length > 0 ? row.downloadUrl : null;
@@ -3894,6 +3918,7 @@ function normalizePipelineExportDownloadResult(raw: unknown): PipelineExportDown
   return {
     fileName,
     sizeBytes: Math.round(sizeBytes),
+    sizeTrimmed,
     downloadUrl,
     downloadId: asFiniteNumber(row.downloadId) ?? undefined,
     integrity: normalizeHashesManifest(row.integrity),

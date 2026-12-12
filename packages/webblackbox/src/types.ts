@@ -5,7 +5,7 @@ import type {
   RecorderConfig,
   SessionMetadata
 } from "@webblackbox/protocol";
-import type { PipelineStorage } from "@webblackbox/pipeline";
+import type { ExportResult, PipelineStorage } from "@webblackbox/pipeline";
 import type { RawRecorderEvent, RecorderHooks } from "@webblackbox/recorder";
 import type { RecorderPlugin } from "@webblackbox/recorder";
 
@@ -118,4 +118,5 @@ export type WebBlackboxLiteExportResult = {
   fileName: string;
   bytes: Uint8Array;
   integrity: HashesManifest;
+  sizeTrimmed?: ExportResult["sizeTrimmed"];
 };

@@ -1,7 +1,6 @@
-import { FlightRecorderPipeline } from "@webblackbox/pipeline";
+import { FlightRecorderPipeline, type ExportResult } from "@webblackbox/pipeline";
 import type {
   CapturePolicy,
-  PrivacyScannerResult,
   RedactionProfile,
   SessionMetadata,
   WebBlackboxEvent
@@ -280,12 +279,12 @@ async function processPipelineRequest(message: OffscreenPipelineRequest): Promis
       recentWindowMs: message.recentWindowMs,
       allowPlaintextLocalExport: message.allowPlaintextLocalExport
     });
-    return downloadExportedBundle(
-      exported.fileName,
-      exported.bytes,
-      exported.integrity,
-      exported.privacyManifest.scanner
-    );
+    if (exported.privacyManifest.totals.events === 0) {
+      throw new Error(
+        "No events in the selected range. The session was kept. Increase the time window and retry."
+      );
+    }
+    return downloadExportedBundle(exported);
   }
 
   if (message.op === "close") {
@@ -692,18 +691,13 @@ function normalizePositiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-async function downloadExportedBundle(
-  fileName: string,
-  bytes: Uint8Array,
-  integrity: unknown,
-  privacyScanner: PrivacyScannerResult
-): Promise<{
-  fileName: string;
-  sizeBytes: number;
-  downloadUrl: string;
-  integrity: unknown;
-  privacyScanner: PrivacyScannerResult;
-}> {
+function downloadExportedBundle({
+  fileName,
+  bytes,
+  integrity,
+  privacyManifest,
+  sizeTrimmed
+}: ExportResult) {
   const blobPart: BlobPart =
     bytes.byteOffset === 0 &&
     bytes.byteLength === bytes.buffer.byteLength &&
@@ -720,7 +714,9 @@ async function downloadExportedBundle(
     sizeBytes: bytes.byteLength,
     downloadUrl,
     integrity,
-    privacyScanner
+    eventCount: privacyManifest.totals.events,
+    sizeTrimmed,
+    privacyScanner: privacyManifest.scanner
   };
 }
 

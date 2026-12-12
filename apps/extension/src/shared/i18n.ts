@@ -1,5 +1,6 @@
 import type { CaptureMode, FreezeReason } from "@webblackbox/protocol";
 
+import type { ExportStatusMessage } from "./messages.js";
 import { getChromeApi } from "./chrome-api.js";
 
 export type ExtensionLocale = "en" | "zh-CN";
@@ -62,6 +63,8 @@ const EXTENSION_MESSAGES = {
     popupCancel: "Cancel",
     popupExporting: "Exporting...",
     popupExported: "Exported: {name}",
+    exportSizeTrimmed:
+      "Size limit reached. Saved {count} events from {start} to {end}. The session was kept. Increase the size limit to retry.",
     popupExportFailed: "Export failed: {error}",
     popupExportTimedOut:
       "Export did not finish within 2 minutes. Check Chrome downloads or reload the extension and retry.",
@@ -209,6 +212,8 @@ const EXTENSION_MESSAGES = {
     popupCancel: "取消",
     popupExporting: "正在导出...",
     popupExported: "已导出：{name}",
+    exportSizeTrimmed:
+      "已达到体积上限，仅导出 {start} 至 {end} 的 {count} 条事件。原会话已保留，可调大体积上限后重试。",
     popupExportFailed: "导出失败：{error}",
     popupExportTimedOut: "导出 2 分钟内未完成。请检查 Chrome 下载列表，或重新加载扩展后重试。",
     popupExportPrivacyWarningTitle: "隐私告警",
@@ -318,6 +323,12 @@ export function createExtensionI18n(
     locale,
     t: (key: ExtensionMessageKey, vars?: Record<string, string | number>) =>
       translateExtensionMessage(locale, key, vars),
+    formatSizeTrimmed: (range: NonNullable<ExportStatusMessage["sizeTrimmed"]>) =>
+      translateExtensionMessage(locale, "exportSizeTrimmed", {
+        count: range.eventCount,
+        start: new Date(range.tStart).toLocaleString(locale),
+        end: new Date(range.tEnd).toLocaleString(locale)
+      }),
     formatMode: (mode: CaptureMode) => formatExtensionMode(locale, mode),
     formatFreezeReason: (reason: FreezeReason) => formatExtensionFreezeReason(locale, reason),
     formatRelativeTime: (timestamp: number, now: number) =>
