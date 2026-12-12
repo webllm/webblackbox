@@ -1118,6 +1118,29 @@ describe("pipeline", () => {
     expect(parsed.events.map((event) => event.id)).toEqual(["E-anchor-recent"]);
   });
 
+  it("uses a stop persisted by another context for delayed and repeated exports", async () => {
+    const storage = new MemoryPipelineStorage();
+    const endedAt = Date.now() - 120_000;
+    const session = { ...SESSION, startedAt: endedAt - 90_000 };
+    const pipeline = new FlightRecorderPipeline({ session: { ...session }, storage });
+    await pipeline.start();
+    await pipeline.ingest(createEvent("before", "user.click", endedAt - 60_001));
+    await pipeline.ingest(createEvent("inside", "user.click", endedAt - 60_000));
+    await pipeline.flush();
+    await storage.putSession({ ...session, endedAt });
+
+    const assertWindow = async (source: FlightRecorderPipeline) => {
+      const result = await source.exportBundle({ recentWindowMs: 60_000 });
+      const archive = await readWebBlackboxArchive(result.bytes);
+      expect(archive.events.map((event) => event.id)).toEqual(["inside"]);
+    };
+    await assertWindow(pipeline);
+    await assertWindow(pipeline);
+    const restored = new FlightRecorderPipeline({ session: { ...session, endedAt }, storage });
+    await restored.start();
+    await assertWindow(restored);
+  });
+
   it("anchors active recent-window exports to export time", async () => {
     const storage = new MemoryPipelineStorage();
     const now = Date.now();

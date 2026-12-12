@@ -182,6 +182,10 @@ export class WebBlackboxLiteSdk {
       return;
     }
 
+    if (this.session.endedAt !== undefined) {
+      await this.storage.putSession({ ...this.session, endedAt: undefined });
+      delete this.session.endedAt;
+    }
     this.recording = true;
     this.syncInjectedHookConfig(true);
     this.captureAgent.setRecordingStatus({
@@ -204,6 +208,7 @@ export class WebBlackboxLiteSdk {
 
     if (this.recording) {
       this.recording = false;
+      this.session.endedAt = Date.now();
       this.syncInjectedHookConfig(false);
       this.captureAgent.setRecordingStatus({
         active: false,
@@ -218,6 +223,9 @@ export class WebBlackboxLiteSdk {
     this.captureAgent.flush();
     await this.waitForQueues();
     await this.pipeline.flush();
+    if (this.session.endedAt !== undefined) {
+      await this.storage.putSession({ ...this.session });
+    }
   }
 
   /** Emits a user marker event into the capture stream. */

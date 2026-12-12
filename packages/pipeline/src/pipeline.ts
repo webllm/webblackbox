@@ -213,13 +213,21 @@ export class FlightRecorderPipeline {
         };
       }
     }
+    // The extension worker persists the stop time independently of the long-lived
+    // offscreen pipeline. An export retry must use the same window after restart.
+    const session = this.options.session;
+    const endedAt =
+      session.endedAt ??
+      (options.recentWindowMs !== null
+        ? (await this.options.storage.getSession(session.sid))?.endedAt
+        : undefined);
     const exportPolicy = resolveExportPolicy(options, {
       latestEventTimestamp: rawChunks.reduce(
         (latest, chunk) => Math.max(latest, chunk.meta.tEnd),
         -Infinity
       ),
-      sessionStartedAt: this.options.session.startedAt,
-      sessionEndedAt: this.options.session.endedAt
+      sessionStartedAt: session.startedAt,
+      sessionEndedAt: endedAt
     });
     const hasCustomSelection =
       !exportPolicy.includeScreenshots ||

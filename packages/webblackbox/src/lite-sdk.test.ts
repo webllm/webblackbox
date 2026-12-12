@@ -180,6 +180,36 @@ describe("WebBlackboxLiteSdk", () => {
     expect(agent?.disposeCalls).toBe(1);
   });
 
+  it("keeps a fixed export window until recording resumes", async () => {
+    const sdk = new WebBlackboxLiteSdk({
+      injectHooks: false,
+      useDefaultPlugins: false,
+      trustedPlaintextExemptionEvidenceRefs: [TRUSTED_LOCAL_DEBUG_EVIDENCE_REF],
+      config: { capturePolicy: LOCAL_DEBUG_TEST_POLICY }
+    });
+    await sdk.start();
+    sdk.ingestRawEvent(createRawEvent("click", { x: 1, y: 2 }));
+    await sdk.stop();
+    const endedAt = sdk.getSessionMetadata().endedAt;
+    expect(endedAt).toBeTypeOf("number");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+    try {
+      const result = await sdk.export({ recentWindowMs: 60_000 });
+      expect((await readWebBlackboxArchive(result.bytes)).events).toHaveLength(1);
+      expect(sdk.getSessionMetadata().endedAt).toBe(endedAt);
+      await sdk.start();
+      expect(sdk.getSessionMetadata().endedAt).toBeUndefined();
+      sdk.ingestRawEvent(createRawEvent("click", { x: 3, y: 4 }));
+      const resumed = await sdk.export({ recentWindowMs: 60_000 });
+      expect((await readWebBlackboxArchive(resumed.bytes)).events.map((event) => event.t)).toEqual([
+        Date.now()
+      ]);
+    } finally {
+      clock.mockRestore();
+      await sdk.dispose();
+    }
+  });
+
   it("exports normalized events and materialized screenshot payloads", async () => {
     const sdk = new WebBlackboxLiteSdk({
       sid: "S-sdk-export",
