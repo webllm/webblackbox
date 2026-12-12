@@ -48,6 +48,11 @@ const browser = spawn(
   chrome,
   [
     "--headless",
+    // Hosted Ubuntu runners cannot initialize the sandbox in Chrome for Testing.
+    // Match the full-chain test flags only for this disposable CI browser.
+    ...(process.platform === "linux" && process.env.GITHUB_ACTIONS === "true"
+      ? ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
+      : []),
     "--log-level=3",
     "--remote-debugging-pipe",
     "--enable-unsafe-extension-debugging",
