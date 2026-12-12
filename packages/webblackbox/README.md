@@ -61,6 +61,12 @@ import { installInjectedLiteCaptureHooks } from "webblackbox/injected-hooks";
 import { materializeLiteRawEvent } from "webblackbox/lite-materializer";
 ```
 
+## Storage failures
+
+The Lite SDK retries a failed chunk write and resumes from the last committed event. If storage remains unavailable, `flush()`, `stop()`, and `export()` reject. Keep the SDK instance alive, restore storage capacity, and retry the operation. Pending events and media remain in memory until the write succeeds. A page reload discards unsaved data.
+
+Custom `pipelineStorage` implementations should upsert chunks by session ID and chunk ID to handle lost write acknowledgements.
+
 ## Optional IndexedDB Cache Encryption
 
 When using `storage: "indexeddb"`, you can provide `pipelineStorageEncryptionKey` to encrypt cached chunk/blob payload bytes at rest.

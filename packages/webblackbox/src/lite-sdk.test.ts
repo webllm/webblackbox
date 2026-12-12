@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-import { readWebBlackboxArchive } from "@webblackbox/pipeline";
+import { MemoryPipelineStorage, readWebBlackboxArchive } from "@webblackbox/pipeline";
 import { DEFAULT_CAPTURE_POLICY, type CapturePolicy } from "@webblackbox/protocol";
 import type { RawRecorderEvent } from "@webblackbox/recorder";
 
@@ -138,6 +138,106 @@ describe("WebBlackboxLiteSdk", () => {
   beforeEach(() => {
     mockRuntime.instances.length = 0;
     mockRuntime.installInjectedLiteCaptureHooksMock.mockReset();
+  });
+
+  it.each([
+    { count: 40, maxChunkBytes: 4096, failWrite: 1, lostAck: false },
+    { count: 450, maxChunkBytes: 4096, failWrite: 4, lostAck: true },
+    { count: 2800, maxChunkBytes: undefined, failWrite: 1, lostAck: false },
+    { count: 2, maxChunkBytes: undefined, failWrite: 1, lostAck: true }
+  ])(
+    "preserves $count clicks exactly once on write $failWrite failure (lost ack $lostAck)",
+    async ({ count, maxChunkBytes, failWrite, lostAck }) => {
+      const storage = new MemoryPipelineStorage();
+      const put = storage.putChunk.bind(storage);
+      let attempts = 0;
+      vi.spyOn(storage, "putChunk").mockImplementation(async (chunk) => {
+        if (++attempts === failWrite) {
+          if (lostAck) await put(chunk);
+          throw new Error("temporary storage failure");
+        }
+        await put(chunk);
+      });
+      const sdk = new WebBlackboxLiteSdk({
+        pipelineStorage: storage,
+        maxChunkBytes,
+        injectHooks: false,
+        useDefaultPlugins: false,
+        trustedPlaintextExemptionEvidenceRefs: [TRUSTED_LOCAL_DEBUG_EVIDENCE_REF],
+        config: { capturePolicy: LOCAL_DEBUG_TEST_POLICY }
+      });
+      const clicks = Array.from({ length: count }, (_, x) =>
+        createRawEvent("click", { x, y: 10, button: 0 })
+      );
+      await sdk.start();
+      sdk.ingestRawEvents(clicks);
+      const { events } = await readWebBlackboxArchive((await sdk.export()).bytes);
+      expect(attempts).toBeGreaterThan(failWrite);
+      expect(events.map((event) => event.data)).toEqual(clicks.map((click) => click.payload));
+      expect(new Set(events.map((event) => event.id)).size).toBe(count);
+      await sdk.dispose();
+    }
+  );
+
+  it("rejects on persistent storage failure and can retry without dropping the batch tail", async () => {
+    const storage = new MemoryPipelineStorage();
+    const put = vi.spyOn(storage, "putChunk").mockRejectedValue(new Error("disk unavailable"));
+    const sdk = new WebBlackboxLiteSdk({
+      pipelineStorage: storage,
+      maxChunkBytes: 4096,
+      injectHooks: false,
+      useDefaultPlugins: false,
+      trustedPlaintextExemptionEvidenceRefs: [TRUSTED_LOCAL_DEBUG_EVIDENCE_REF],
+      config: { capturePolicy: LOCAL_DEBUG_TEST_POLICY }
+    });
+    await sdk.start();
+    const clicks = Array.from({ length: 200 }, (_, x) => createRawEvent("click", { x }));
+    sdk.ingestRawEvents(clicks);
+    await expect(sdk.flush()).rejects.toThrow("disk unavailable");
+    const attempts = put.mock.calls.length;
+    sdk.ingestRawEvents([createRawEvent("click", { x: 200 })]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(put).toHaveBeenCalledTimes(attempts);
+    await expect(sdk.stop()).rejects.toThrow("disk unavailable");
+    await expect(sdk.export()).rejects.toThrow("disk unavailable");
+    put.mockRestore();
+    const { events } = await readWebBlackboxArchive((await sdk.export()).bytes);
+    expect(events.map((event) => event.data)).toEqual(
+      Array.from({ length: 201 }, (_, x) => ({ x }))
+    );
+    await sdk.dispose();
+  });
+
+  it("keeps a failed media write and subsequent events in order until storage recovers", async () => {
+    const storage = new MemoryPipelineStorage();
+    const put = vi.spyOn(storage, "putBlob").mockRejectedValue(new Error("blob unavailable"));
+    const sdk = new WebBlackboxLiteSdk({
+      pipelineStorage: storage,
+      injectHooks: false,
+      useDefaultPlugins: false,
+      trustedPlaintextExemptionEvidenceRefs: [TRUSTED_LOCAL_DEBUG_EVIDENCE_REF],
+      config: { capturePolicy: HIGH_FIDELITY_TEST_POLICY }
+    });
+    await sdk.start();
+    sdk.ingestRawEvents([
+      createRawEvent("click", { x: 10 }),
+      createRawEvent("screenshot", { dataUrl: "data:image/png;base64,AQIDBA==", w: 10, h: 20 }),
+      createRawEvent("click", { x: 20 })
+    ]);
+    sdk.ingestRawEvent(createRawEvent("click", { x: 30 }));
+    await expect(sdk.export({ includeScreenshots: true })).rejects.toThrow("blob unavailable");
+    put.mockRestore();
+    const archive = await readWebBlackboxArchive(
+      (await sdk.export({ includeScreenshots: true })).bytes
+    );
+    expect(archive.events.map((e) => e.type)).toEqual([
+      "user.click",
+      "screen.screenshot",
+      "user.click",
+      "user.click"
+    ]);
+    expect(archive.manifest.stats.blobCount).toBe(1);
+    await sdk.dispose();
   });
 
   it("starts and stops recording with injected hooks wired", async () => {

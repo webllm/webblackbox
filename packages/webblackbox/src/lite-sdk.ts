@@ -61,13 +61,15 @@ export class WebBlackboxLiteSdk {
 
   private rawQueue: Promise<void> = Promise.resolve();
 
-  private pipelineQueue: Promise<void> = Promise.resolve();
+  private deferredRaw?: { events: RawRecorderEvent[]; error: unknown };
+
+  private pipelineDrain?: Promise<void>;
 
   private readonly pipelineEventBuffer: WebBlackboxEvent[] = [];
 
   private pipelineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private pipelineFlushScheduled = false;
+  private pipelineError?: Error;
 
   private started = false;
 
@@ -221,8 +223,7 @@ export class WebBlackboxLiteSdk {
     }
 
     this.captureAgent.flush();
-    await this.waitForQueues();
-    await this.pipeline.flush();
+    await this.flushToStorage();
     if (this.session.endedAt !== undefined) {
       await this.storage.putSession({ ...this.session });
     }
@@ -258,15 +259,7 @@ export class WebBlackboxLiteSdk {
       return event;
     });
 
-    this.rawQueue = this.rawQueue
-      .then(async () => {
-        for (const rawEvent of normalized) {
-          await this.ingestOne(rawEvent);
-        }
-      })
-      .catch((error) => {
-        console.warn("[WebBlackboxLiteSdk] failed to ingest raw event batch", error);
-      });
+    this.rawQueue = this.rawQueue.then(() => this.ingestRawBatch(normalized));
   }
 
   /** Flushes capture agent, recorder queue, and pipeline queue to storage. */
@@ -278,8 +271,7 @@ export class WebBlackboxLiteSdk {
     }
 
     this.captureAgent.flush();
-    await this.waitForQueues();
-    await this.pipeline.flush();
+    await this.flushToStorage();
   }
 
   /** Exports a `.webblackbox` archive for the current session. */
@@ -359,32 +351,46 @@ export class WebBlackboxLiteSdk {
     this.disposed = true;
   }
 
-  private async ingestOne(rawEvent: RawRecorderEvent): Promise<void> {
-    let nextRawEvent: RawRecorderEvent | null = rawEvent;
-
-    if (shouldMaterializeLiteRawEvent(rawEvent)) {
-      nextRawEvent = await materializeLiteRawEvent(rawEvent, {
-        config: this.config,
-        putBlob: (mime, bytes) => this.pipeline.putBlob(mime, bytes)
-      });
-    }
-
-    if (!nextRawEvent) {
+  private async ingestRawBatch(events: RawRecorderEvent[]): Promise<void> {
+    if (this.deferredRaw) {
+      for (const event of events) this.deferredRaw.events.push(event);
       return;
     }
 
-    this.recorder.ingest(nextRawEvent);
+    for (const [index, raw] of events.entries()) {
+      let event: RawRecorderEvent | null = raw;
+      try {
+        if (shouldMaterializeLiteRawEvent(raw)) {
+          event = await materializeLiteRawEvent(raw, {
+            config: this.config,
+            putBlob: (mime, bytes) => this.pipeline.putBlob(mime, bytes)
+          });
+        }
+      } catch (error) {
+        // Blob persistence precedes normalization. Only replay the unprocessed
+        // suffix so callbacks already delivered to the host are never repeated.
+        this.deferredRaw = { events: events.slice(index), error };
+        return;
+      }
+      if (!event) continue;
+      try {
+        this.recorder.ingest(event);
+      } catch (error) {
+        console.warn("[WebBlackboxLiteSdk] failed to ingest raw event", error);
+      }
+    }
   }
 
   private enqueuePipelineIngest(event: WebBlackboxEvent): void {
     this.pipelineEventBuffer.push(event);
+    if (this.pipelineError || this.pipelineDrain) return;
 
     if (this.pipelineEventBuffer.length >= PIPELINE_BATCH_MAX_EVENTS) {
       this.flushPipelineBufferIntoQueue();
       return;
     }
 
-    if (this.pipelineFlushTimer !== null || this.pipelineFlushScheduled) {
+    if (this.pipelineFlushTimer !== null) {
       return;
     }
 
@@ -400,50 +406,61 @@ export class WebBlackboxLiteSdk {
       this.pipelineFlushTimer = null;
     }
 
-    if (this.pipelineFlushScheduled || this.pipelineEventBuffer.length === 0) {
-      return;
-    }
+    if (this.pipelineDrain || !this.pipelineEventBuffer.length) return;
 
-    this.pipelineFlushScheduled = true;
-
-    this.pipelineQueue = this.pipelineQueue
-      .then(async () => {
-        while (this.pipelineEventBuffer.length > 0) {
-          const batch = this.pipelineEventBuffer.splice(0, PIPELINE_BATCH_DRAIN_CHUNK_EVENTS);
-
-          if (batch.length === 0) {
-            break;
-          }
-
-          await this.pipeline.ingestBatch(batch);
-
-          if (this.pipelineEventBuffer.length > 0) {
-            await waitForNextTick();
-          }
-        }
-      })
+    this.pipelineDrain = this.drainPipelineBuffer()
       .catch((error) => {
-        console.warn("[WebBlackboxLiteSdk] failed to ingest normalized event batch", error);
+        // Background writes must not spin on an unavailable store. Retain the
+        // failed prefix and let the next explicit flush, stop or export retry.
+        this.pipelineError = error instanceof Error ? error : new Error(String(error));
       })
       .finally(() => {
-        this.pipelineFlushScheduled = false;
-
-        if (this.pipelineEventBuffer.length > 0) {
+        this.pipelineDrain = undefined;
+        if (!this.pipelineError && this.pipelineEventBuffer.length)
           this.flushPipelineBufferIntoQueue();
-        }
       });
   }
 
-  private async waitForQueues(): Promise<void> {
-    await this.rawQueue;
-
-    if (this.pipelineFlushTimer !== null) {
-      clearTimeout(this.pipelineFlushTimer);
-      this.pipelineFlushTimer = null;
+  private async drainPipelineBuffer(): Promise<void> {
+    while (this.pipelineEventBuffer.length) {
+      const batch = this.pipelineEventBuffer.slice(0, PIPELINE_BATCH_DRAIN_CHUNK_EVENTS);
+      if (this.pipelineError) {
+        await this.pipeline.ingestBatch(batch, { durable: true });
+      } else {
+        try {
+          await this.pipeline.ingestBatch(batch);
+        } catch {
+          // A prefix may already have been committed. Durable replay drains
+          // the pipeline's pending chunk and resumes at its last event ID.
+          await this.pipeline.ingestBatch(batch, { durable: true });
+        }
+      }
+      this.pipelineError = undefined;
+      this.pipelineEventBuffer.splice(0, batch.length);
+      if (this.pipelineEventBuffer.length) await waitForNextTick();
     }
+  }
 
-    this.flushPipelineBufferIntoQueue();
-    await this.pipelineQueue;
+  private async flushToStorage(): Promise<void> {
+    await this.waitForQueues();
+    // A small final chunk can be the first storage write of a session.
+    await this.pipeline.flush().catch(() => this.pipeline.flush());
+  }
+
+  private async waitForQueues(): Promise<void> {
+    this.rawQueue = this.rawQueue.then(async () => {
+      if (!this.deferredRaw) return;
+      const { events } = this.deferredRaw;
+      this.deferredRaw = undefined;
+      await this.ingestRawBatch(events);
+    });
+    await this.rawQueue;
+    if (this.deferredRaw) throw this.deferredRaw.error;
+    do {
+      this.flushPipelineBufferIntoQueue();
+      await this.pipelineDrain;
+      if (this.pipelineError) throw this.pipelineError;
+    } while (this.pipelineEventBuffer.length);
   }
 
   private assertNotDisposed(): void {

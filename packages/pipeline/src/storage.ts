@@ -32,6 +32,7 @@ export type StoredIndexes = {
 export type PipelineStorage = {
   putSession(metadata: SessionMetadata): Promise<void>;
   getSession(sid: string): Promise<SessionMetadata | undefined>;
+  /** Upsert by session and chunk ID. A failed acknowledgement can cause a retry. */
   putChunk(chunk: StoredChunk): Promise<void>;
   listChunks(sid: string): Promise<StoredChunk[]>;
   getLatestChunkMeta(sid: string): Promise<ChunkTimeIndexEntry | undefined>;
@@ -75,7 +76,7 @@ export type EncryptedPipelineStorageOptions = {
 export class MemoryPipelineStorage implements PipelineStorage {
   private readonly sessions = new Map<string, SessionMetadata>();
 
-  private readonly chunks = new Map<string, StoredChunk[]>();
+  private readonly chunks = new Map<string, Map<string, StoredChunk>>();
 
   private readonly blobs = new Map<string, StoredBlob>();
 
@@ -94,18 +95,18 @@ export class MemoryPipelineStorage implements PipelineStorage {
   }
 
   public async putChunk(chunk: StoredChunk): Promise<void> {
-    const existing = this.chunks.get(chunk.sid) ?? [];
-    existing.push(chunk);
+    const existing = this.chunks.get(chunk.sid) ?? new Map<string, StoredChunk>();
+    existing.set(chunk.meta.chunkId, chunk);
     this.chunks.set(chunk.sid, existing);
   }
 
   public async listChunks(sid: string): Promise<StoredChunk[]> {
-    const chunks = this.chunks.get(sid) ?? [];
+    const chunks = this.chunks.get(sid)?.values() ?? [];
     return [...chunks].sort((left, right) => left.meta.seq - right.meta.seq);
   }
 
   public async getLatestChunkMeta(sid: string): Promise<ChunkTimeIndexEntry | undefined> {
-    const chunks = this.chunks.get(sid) ?? [];
+    const chunks = this.chunks.get(sid)?.values() ?? [];
     let latest: ChunkTimeIndexEntry | undefined;
 
     for (const chunk of chunks) {
@@ -118,8 +119,7 @@ export class MemoryPipelineStorage implements PipelineStorage {
   }
 
   public async getChunk(sid: string, chunkId: string): Promise<StoredChunk | undefined> {
-    const chunks = this.chunks.get(sid) ?? [];
-    return chunks.find((chunk) => chunk.meta.chunkId === chunkId);
+    return this.chunks.get(sid)?.get(chunkId);
   }
 
   public async putBlob(blob: StoredBlob, sidHint?: string): Promise<void> {

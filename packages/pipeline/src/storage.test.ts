@@ -104,6 +104,16 @@ async function writeRawRows(
 }
 
 describe("storage", () => {
+  it("stores a retried chunk once per session even after a lost acknowledgment", async () => {
+    const storage = new MemoryPipelineStorage();
+    const chunk = createChunk(SESSION_A.sid, "C-1", 1, "first");
+    await storage.putChunk(chunk);
+    await storage.putChunk({ ...chunk });
+    await storage.putChunk({ ...chunk, sid: SESSION_B.sid });
+    expect(await storage.listChunks(SESSION_A.sid)).toEqual([chunk]);
+    expect(await storage.listChunks(SESSION_B.sid)).toHaveLength(1);
+  });
+
   it("supports memory storage CRUD and session-scoped blob ref-count cleanup", async () => {
     const storage = new MemoryPipelineStorage();
     const hash = "f".repeat(64);
