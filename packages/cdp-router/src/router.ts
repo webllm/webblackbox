@@ -31,7 +31,7 @@ export interface CdpRouter {
     method: string,
     params?: Record<string, unknown>
   ): Promise<TResult>;
-  enableBaseline(tabId: number, sessionId?: string): Promise<void>;
+  enableBaseline(tabId: number, sessionId?: string, signal?: AbortSignal): Promise<void>;
   enableAutoAttach(
     tabId: number,
     options?: Partial<AutoAttachOptions>,
@@ -91,10 +91,15 @@ export class DefaultCdpRouter implements CdpRouter {
     return this.transport.sendCommand<TResult>(target, method, params);
   }
 
-  public async enableBaseline(tabId: number, sessionId?: string): Promise<void> {
+  public async enableBaseline(
+    tabId: number,
+    sessionId?: string,
+    signal?: AbortSignal
+  ): Promise<void> {
     const target: DebuggerRoot | DebuggerChild = sessionId ? { tabId, sessionId } : { tabId };
 
     for (const method of BASELINE_DOMAINS) {
+      if (signal?.aborted) return;
       await this.send(target, method);
     }
   }

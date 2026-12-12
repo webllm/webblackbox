@@ -88,6 +88,16 @@ describe("cdp-router", () => {
     ]);
   });
 
+  it("does not send later baseline commands when the child disappears mid-setup", async () => {
+    const transport = new FakeDebuggerTransport();
+    const router = createCdpRouter(transport);
+    const controller = new AbortController();
+    const setup = router.enableBaseline(5, "worker", controller.signal);
+    controller.abort();
+    await setup;
+    expect(transport.commands.map(({ method }) => method)).toEqual(["Network.enable"]);
+  });
+
   it("enables auto attach using default flatten session settings", async () => {
     const transport = new FakeDebuggerTransport();
     const router = createCdpRouter(transport);

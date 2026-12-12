@@ -75,6 +75,7 @@ import {
 import { CdpFrameScope, type FrameTree } from "./cdp-frame-scope.js";
 import { waitForDownload } from "./download.js";
 import { withCdpCommandTimeout, type CdpCommandOutcome } from "./cdp-command.js";
+import { createChildCdpSessions } from "./child-cdp.js";
 import {
   buildLiteNetworkFailureRawEvent,
   buildLiteNetworkRequestRawEvent,
@@ -121,7 +122,6 @@ type SessionRuntime = {
   recorder: WebBlackboxRecorder;
   pipeline: SessionPipelineClient;
   cdpRouter: CdpRouter | null;
-  enabledCdpSessions: Set<string>;
   requestMeta: Map<string, RequestMetaEntry>;
   screenshotInterval: ReturnType<typeof setInterval> | null;
   screenRecording: ScreenRecordingRuntime | null;
@@ -420,8 +420,6 @@ const PAGE_DIAGNOSTIC_TYPES = new Set([
   "sse"
 ]);
 const FULL_MODE_FOLLOWUP_METHODS = new Set([
-  "Target.attachedToTarget",
-  "Target.detachedFromTarget",
   "Network.responseReceived",
   "Network.loadingFinished",
   "Network.loadingFailed",
@@ -1026,7 +1024,6 @@ function createSessionRuntime(
     ),
     pipeline,
     cdpRouter: null,
-    enabledCdpSessions: new Set<string>(),
     requestMeta: new Map(),
     screenshotInterval: null,
     screenRecording: null,
@@ -2296,6 +2293,7 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
 
   try {
     router = createCdpRouter(createChromeDebuggerTransport());
+    const children = createChildCdpSessions(router, runtime.tabId, CDP_ARTIFACT_TIMEOUT_MS);
 
     const frameScope = runtime.config.capturePolicy?.scope.includeSubframes
       ? undefined
@@ -2334,6 +2332,18 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
         payload: normalizedPayload
       });
 
+      if (
+        event.method === "Target.attachedToTarget" ||
+        event.method === "Target.detachedFromTarget"
+      ) {
+        const id = asRecord(event.params)?.sessionId;
+        if (typeof id === "string" && id) {
+          if (event.method === "Target.detachedFromTarget") children.detach(id);
+          else if (!runtime.stopping) children.attach(id);
+        }
+        return;
+      }
+
       if (!FULL_MODE_FOLLOWUP_METHODS.has(event.method)) {
         return;
       }
@@ -2353,7 +2363,7 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
       }
     });
 
-    runtime.removeCdpListeners.push(unsubscribeEvent, unsubscribeDetach);
+    runtime.removeCdpListeners.push(unsubscribeEvent, unsubscribeDetach, children.dispose);
 
     await router.attach(runtime.tabId);
     attached = true;
@@ -2364,9 +2374,7 @@ async function attachCdp(runtime: SessionRuntime): Promise<void> {
       );
       frameScope.initialize(frameTree);
     }
-    runtime.enabledCdpSessions.clear();
     await router.enableBaseline(runtime.tabId);
-    runtime.enabledCdpSessions.add("root");
     if (!frameScope) await router.enableAutoAttach(runtime.tabId);
     await router.send({ tabId: runtime.tabId }, "DOMStorage.enable").catch(() => undefined);
     await router.send({ tabId: runtime.tabId }, "Performance.enable").catch(() => undefined);
@@ -2423,26 +2431,6 @@ async function processFullModeEvent(
 
   const payload = asRecord(params);
 
-  if (method === "Target.attachedToTarget") {
-    const childSessionId = typeof payload?.sessionId === "string" ? payload.sessionId : undefined;
-
-    if (childSessionId) {
-      await primeChildCdpSession(runtime, childSessionId);
-    }
-
-    return;
-  }
-
-  if (method === "Target.detachedFromTarget") {
-    const childSessionId = typeof payload?.sessionId === "string" ? payload.sessionId : undefined;
-
-    if (childSessionId) {
-      runtime.enabledCdpSessions.delete(childSessionId);
-    }
-
-    return;
-  }
-
   if (method === "Network.responseReceived") {
     const requestId = typeof payload?.requestId === "string" ? payload.requestId : undefined;
     const response = asRecord(payload?.response);
@@ -2492,30 +2480,6 @@ async function processFullModeEvent(
 
   if (method === "Page.frameNavigated" && shouldCaptureNavigationSnapshot(runtime)) {
     await captureDomSnapshot(runtime, "navigation");
-  }
-}
-
-async function primeChildCdpSession(
-  runtime: SessionRuntime,
-  childSessionId: string
-): Promise<void> {
-  if (!runtime.cdpRouter || runtime.enabledCdpSessions.has(childSessionId)) {
-    return;
-  }
-
-  runtime.enabledCdpSessions.add(childSessionId);
-
-  try {
-    await runtime.cdpRouter.enableBaseline(runtime.tabId, childSessionId);
-    await runtime.cdpRouter.enableAutoAttach(runtime.tabId, undefined, childSessionId);
-    await runtime.cdpRouter
-      .send({ tabId: runtime.tabId, sessionId: childSessionId }, "DOMStorage.enable")
-      .catch(() => undefined);
-    await runtime.cdpRouter
-      .send({ tabId: runtime.tabId, sessionId: childSessionId }, "Performance.enable")
-      .catch(() => undefined);
-  } catch {
-    runtime.enabledCdpSessions.delete(childSessionId);
   }
 }
 
@@ -4400,7 +4364,6 @@ async function cleanupCdpInstrumentation(
     runtime.cdpRouter = null;
   }
 
-  runtime.enabledCdpSessions.clear();
   runtime.requestMeta.clear();
   runtime.responseBodyCaptureTimestamps.length = 0;
   runtime.heapSnapshotCapture = null;
