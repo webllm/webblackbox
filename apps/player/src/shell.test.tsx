@@ -62,7 +62,8 @@ describe("PlayerShell", () => {
     expect(preflight).toHaveTextContent("Privacy Preflight");
     expect(preflight).toHaveTextContent("Redaction profile");
     expect(preflight).toHaveTextContent("Detected signals");
-    expect(preflight).toHaveTextContent("Sensitive preview");
+    expect(preflight).toHaveTextContent("Event preview");
+    expect(document.querySelector("#share-privacy-scanner")).toHaveAttribute("role", "status");
     expect(review).toBeInstanceOf(HTMLInputElement);
     expect(review).not.toBeChecked();
     expect(document.querySelector("#share-upload-confirm")).toBeInTheDocument();

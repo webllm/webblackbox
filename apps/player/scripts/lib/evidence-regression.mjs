@@ -35,6 +35,15 @@ export async function prepareEvidenceFixtures(dir) {
       document.querySelector("output").textContent=String(result.status);
     }; window.ready=true;</script>`
   );
+  for (const [scan, title] of [
+    ["blocked", "audit@example.test"],
+    ["passed", "Sample"]
+  ]) {
+    await writeSyntheticArchive(dir, "scan-" + scan, [{ id: "click", type: "user.click" }], {
+      scan,
+      title
+    });
+  }
   await writeSyntheticArchive(dir, "metadata", [{ id: "meta", type: "meta.config" }]);
   await writeSyntheticArchive(dir, "redirect", [
     { id: "click", type: "user.click", ref: { act: "A" } },
@@ -103,7 +112,7 @@ export async function prepareEvidenceFixtures(dir) {
   ]);
 }
 
-async function writeSyntheticArchive(dir, name, rows) {
+async function writeSyntheticArchive(dir, name, rows, { scan, title } = {}) {
   const sid = "S-" + name,
     startedAt = Date.UTC(2026, 0, 1);
   const pipeline = new FlightRecorderPipeline({
@@ -115,6 +124,7 @@ async function writeSyntheticArchive(dir, name, rows) {
       endedAt: startedAt + rows.length,
       mode: "lite",
       url: "https://example.test",
+      title,
       tags: []
     },
     capturePolicy: DEFAULT_CAPTURE_POLICY
@@ -136,10 +146,12 @@ async function writeSyntheticArchive(dir, name, rows) {
       ...row
     });
   }
-  const { bytes } = await pipeline.exportBundle({
-    allowPlaintextLocalExport: true,
+  const { bytes, privacyManifest } = await pipeline.exportBundle({
+    passphrase: scan ? passphrase : undefined,
+    allowPlaintextLocalExport: !scan,
     recentWindowMs: null
   });
+  if (scan) assert.equal(privacyManifest.scanner.status, scan);
   await writeFile(resolve(dir, name + ".webblackbox"), bytes);
 }
 
@@ -191,9 +203,11 @@ export async function verifyEvidenceWorkflows({
   }
 
   let savePosts = 0;
+  const uploads = [];
   await client.send("Network.enable");
   client.on("Network.requestWillBeSent", ({ request }) => {
     if (request.method === "POST" && new URL(request.url).pathname === "/api/save") savePosts++;
+    if (new URL(request.url).pathname === "/api/share/upload") uploads.push(request.method);
   });
   await visit(new URL("fixtures/draft.html", playerUrl).href, "window.ready === true");
   await client.evaluate('document.querySelector("input").focus()');
@@ -509,6 +523,44 @@ export async function verifyEvidenceWorkflows({
     "Invalid share reported success"
   );
   assert.equal(await client.evaluate('document.getElementById("evidence-stage").hidden'), true);
+  // A private title is absent from the event preview, but it can still block
+  // the archive scan. Exercise the upload guard even if the UI is bypassed.
+  for (const scan of ["blocked", "passed"]) {
+    await visit(page + "?lang=en&scan=" + scan, 'document.getElementById("archive-input")');
+    await selectFile("scan-" + scan);
+    await until(
+      'document.querySelector("#archive-passphrase-dialog").open',
+      "Missing password prompt"
+    );
+    await client.evaluate(
+      `document.querySelector("#archive-passphrase-input").value=${JSON.stringify(passphrase)};document.querySelector("#archive-passphrase-confirm").click()`
+    );
+    await until('document.querySelector("#share-upload:enabled")', "Archive not ready");
+    await click("#share-upload");
+    await until('document.querySelector("#share-upload-dialog").open', "Missing privacy preflight");
+    const status = await client.evaluate(`(() => {
+      document.querySelector("#share-upload-base-url").value = location.origin;
+      const check = document.querySelector("#share-upload-privacy-reviewed");
+      check.checked = true;
+      check.dispatchEvent(new Event("change", { bubbles: true }));
+      return { locked: check.disabled, confirmDisabled: document.querySelector("#share-upload-confirm").disabled,
+        scanner: document.querySelector("#share-privacy-scanner")?.dataset.status };
+    })()`);
+    if (scan === "blocked") {
+      await client.evaluate('document.querySelector("#share-upload-dialog").close("confirm")');
+      await client.evaluate("new Promise(resolve => setTimeout(resolve, 300))");
+      assert.deepEqual(uploads, [], "Blocked archive initiated a request");
+    } else {
+      await click("#share-upload-confirm");
+      await waitFor(() => uploads.length || null, 5_000, 50, "Approved archive was not uploaded");
+      assert.deepEqual(uploads, ["POST"]);
+    }
+    assert.deepEqual(status, {
+      locked: scan === "blocked",
+      confirmDisabled: scan === "blocked",
+      scanner: scan
+    });
+  }
   assert.equal(savePosts, 1, "Inspecting evidence must not replay the save");
   console.log(
     "Evidence workflows passed: encrypted Lite capture, raw events, filtered request 361, media failures, bilingual sample and share import."

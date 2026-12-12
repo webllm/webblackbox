@@ -82,7 +82,7 @@ import {
 } from "./lib/screenshot-data.js";
 import { describeScreenshotMeta } from "./lib/screenshot-description.js";
 import { buildActionSearchText, buildEventSearchText } from "./lib/search-text.js";
-import { uploadArchiveWithProgress } from "./lib/share-upload.js";
+import { shareScanStatus, uploadArchiveWithProgress } from "./lib/share-upload.js";
 import {
   buildConsoleSignalSearchText,
   readEventSummaryText,
@@ -579,6 +579,7 @@ const refs = {
   shareUploadApiKey: getElement<HTMLInputElement>("share-upload-api-key"),
   shareUploadPrivacyReviewed: getElement<HTMLInputElement>("share-upload-privacy-reviewed"),
   shareUploadConfirm: getElement<HTMLButtonElement>("share-upload-confirm"),
+  sharePrivacyScanner: getElement<HTMLElement>("share-privacy-scanner"),
   sharePrivacyProfile: getElement<HTMLElement>("share-privacy-profile"),
   sharePrivacyDetected: getElement<HTMLElement>("share-privacy-detected"),
   sharePrivacyPreview: getElement<HTMLElement>("share-privacy-preview"),
@@ -1913,7 +1914,14 @@ async function shareLoadedArchive(): Promise<void> {
   }
   const shareConfig = await promptShareUploadConfig();
 
-  if (!shareConfig) {
+  // The dialog can also be submitted programmatically or outlive an archive
+  // change. Recheck the exact archive before saving credentials or uploading.
+  if (
+    !shareConfig ||
+    state.player !== player ||
+    state.loadedArchiveBytes !== bytes ||
+    shareScanStatus(player.archive.privacyManifest?.scanner) !== "passed"
+  ) {
     return;
   }
 
@@ -2063,7 +2071,10 @@ async function promptShareUploadConfig(): Promise<{
   let result: string;
 
   try {
-    result = await openDialog(refs.shareUploadDialog, refs.shareUploadBaseUrl);
+    result = await openDialog(
+      refs.shareUploadDialog,
+      refs.shareUploadPrivacyReviewed.disabled ? refs.sharePrivacyScanner : refs.shareUploadBaseUrl
+    );
   } finally {
     detachBinding();
   }
@@ -2084,6 +2095,18 @@ async function promptShareUploadConfig(): Promise<{
 
 function renderSharePrivacyPreflight(): void {
   const player = state.player;
+  const scanner = player?.archive.privacyManifest?.scanner;
+  const scan = shareScanStatus(scanner);
+  refs.sharePrivacyScanner.dataset.status = scan;
+  refs.sharePrivacyScanner.textContent =
+    scan === "passed"
+      ? i18n.messages.shareScanPassed
+      : scan === "blocked"
+        ? i18n.t("shareScanBlocked", { count: scanner?.findings.length ?? 0 })
+        : i18n.messages.shareScanUnknown;
+  refs.shareUploadBaseUrl.disabled = scan !== "passed";
+  refs.shareUploadApiKey.disabled = scan !== "passed";
+  refs.shareUploadPrivacyReviewed.disabled = scan !== "passed";
 
   if (!player) {
     refs.sharePrivacyProfile.textContent = i18n.t("sharePrivacyProfileSummary", {
@@ -2146,7 +2169,9 @@ function renderSharePrivacyPreflight(): void {
 }
 
 function updateShareUploadConfirmState(): void {
-  refs.shareUploadConfirm.disabled = !refs.shareUploadPrivacyReviewed.checked;
+  refs.shareUploadConfirm.disabled =
+    !refs.shareUploadPrivacyReviewed.checked ||
+    shareScanStatus(state.player?.archive.privacyManifest?.scanner) !== "passed";
 }
 
 function buildClientShareSummary(player: WebBlackboxPlayer): PublicShareSummary {

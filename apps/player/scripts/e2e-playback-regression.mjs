@@ -590,6 +590,11 @@ async function startPlayerServer(rootDir) {
         await serveStatic(response, artifactsDir, path.slice("/fixtures/".length));
         return;
       }
+      if (path === "/api/share/upload" && request.method === "POST") {
+        request.resume();
+        writeJson(response, 201, { shareId: "synthetic" });
+        return;
+      }
       if (path === "/api/share/badshare1/archive") {
         response.writeHead(200, { "content-type": "application/octet-stream" });
         response.end("invalid archive");

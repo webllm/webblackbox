@@ -2301,6 +2301,19 @@ input[type="file"],
   background: rgba(248, 250, 252, 0.84);
 }
 
+.share-privacy-scanner {
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.share-privacy-scanner:not([data-status="passed"]) {
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--sys-color-error-container);
+  color: #8c221a;
+}
+
 .share-privacy-head h3 {
   margin: 0;
   font-size: 14px;

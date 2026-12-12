@@ -631,6 +631,12 @@ export function PlayerShell({ locale = "en" }: PlayerShellProps = {}): React.JSX
               <h3>{messages.sharePrivacyPreflightTitle}</h3>
               <p>{messages.sharePrivacyPreflightDescription}</p>
             </header>
+            <strong
+              id="share-privacy-scanner"
+              className="share-privacy-scanner"
+              role="status"
+              tabIndex={-1}
+            />
             <div className="share-privacy-grid">
               <div>
                 <span>{messages.sharePrivacyRedactionProfile}</span>

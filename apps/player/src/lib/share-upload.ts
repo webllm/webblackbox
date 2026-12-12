@@ -1,4 +1,13 @@
+import type { PrivacyProtectionReport } from "@webblackbox/player-sdk";
 import { createPlayerI18n, type PlayerLocale } from "./i18n.js";
+
+/** Match the share server's pre-encryption requirement, including older archives. */
+export function shareScanStatus(
+  scanner?: Pick<PrivacyProtectionReport["scanner"], "status" | "preEncryption">
+): "passed" | "blocked" | "unknown" {
+  if (scanner?.status === "blocked") return "blocked";
+  return scanner?.preEncryption === true && scanner.status === "passed" ? "passed" : "unknown";
+}
 
 export function uploadArchiveWithProgress(
   url: string,

@@ -17,6 +17,10 @@ The Player provides an interactive UI for exploring recorded web sessions with m
 - **Performance** — Web Vitals, long tasks, CPU profiles, heap snapshots
 - **Screenshots** — Screenshot trail with pointer position overlay
 
+## Sharing an archive
+
+Open an encrypted archive and review the pre-encryption scan result in the sharing dialog. The event preview covers a subset of the archive. Its match count can be zero even if private metadata triggered a finding. The Player sends an upload request only after a passed scan and explicit review. If the result is blocked or missing, check the recording and metadata, then export a fresh archive.
+
 ## Technology Stack
 
 - **React 19** — UI framework

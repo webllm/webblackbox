@@ -168,6 +168,9 @@ type PlayerMessages = {
   sharePlaceholderApiKeyRequired: string;
   sharePrivacyPreflightTitle: string;
   sharePrivacyPreflightDescription: string;
+  shareScanPassed: string;
+  shareScanBlocked: string;
+  shareScanUnknown: string;
   sharePrivacyRedactionProfile: string;
   sharePrivacyDetectedSignals: string;
   sharePrivacySensitivePreview: string;
@@ -490,14 +493,19 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     sharePrivacyPreflightTitle: "Privacy Preflight",
     sharePrivacyPreflightDescription:
       "Review redaction coverage and detected sensitive signals before uploading.",
+    shareScanPassed: "The archive passed its pre-encryption privacy scan.",
+    shareScanBlocked:
+      "Sharing blocked by the pre-encryption scan. Review the flagged items ({count}) in the recording and its metadata, then export again.",
+    shareScanUnknown:
+      "Sharing blocked. This archive has no verified pre-encryption scan. Export it again with a current recorder.",
     sharePrivacyRedactionProfile: "Redaction profile",
     sharePrivacyDetectedSignals: "Detected signals",
-    sharePrivacySensitivePreview: "Sensitive preview",
+    sharePrivacySensitivePreview: "Event preview",
     sharePrivacyReviewed: "I reviewed this privacy summary",
     sharePrivacyProfileSummary: "{headers} headers | {cookies} cookies | {patterns} patterns",
     sharePrivacyDetectedSummary: "{markers} markers | {hashes} hashes | {mentions} mentions",
     sharePrivacyPreviewSummary: "{matches} matches | {samples} samples",
-    sharePrivacyPreviewEmpty: "No sensitive preview samples detected.",
+    sharePrivacyPreviewEmpty: "No sensitive samples found in the event preview.",
     sharePrivacyPreviewSample: "{reason}: {snippet}",
     loadSharedArchiveTitle: "Load Shared Archive",
     loadSharedArchiveDescription: "Paste a share URL, archive API URL, or share ID.",
@@ -849,14 +857,18 @@ const PLAYER_MESSAGES: Record<PlayerLocale, PlayerMessages> = {
     sharePlaceholderApiKeyRequired: "当服务启用鉴权时必填",
     sharePrivacyPreflightTitle: "隐私预检",
     sharePrivacyPreflightDescription: "上传前审核脱敏覆盖范围和检测到的敏感信号。",
+    shareScanPassed: "归档已通过加密前隐私扫描。",
+    shareScanBlocked:
+      "已阻止分享。加密前扫描发现 {count} 处潜在隐私问题。请检查录制内容和元数据后重新导出。",
+    shareScanUnknown: "已阻止分享。归档缺少有效的加密前扫描结果，请用新版录制工具重新导出。",
     sharePrivacyRedactionProfile: "脱敏配置",
     sharePrivacyDetectedSignals: "检测信号",
-    sharePrivacySensitivePreview: "敏感预览",
+    sharePrivacySensitivePreview: "事件预览",
     sharePrivacyReviewed: "我已审核该隐私摘要",
     sharePrivacyProfileSummary: "{headers} 个请求头 | {cookies} 个 Cookie | {patterns} 个模式",
     sharePrivacyDetectedSummary: "{markers} 个标记 | {hashes} 个哈希 | {mentions} 次提及",
     sharePrivacyPreviewSummary: "{matches} 处匹配 | {samples} 个样本",
-    sharePrivacyPreviewEmpty: "未检测到敏感预览样本。",
+    sharePrivacyPreviewEmpty: "事件预览中未检测到敏感样本。",
     sharePrivacyPreviewSample: "{reason}: {snippet}",
     loadSharedArchiveTitle: "加载分享归档",
     loadSharedArchiveDescription: "粘贴分享链接、archive API URL 或 share ID。",
